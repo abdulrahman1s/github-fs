@@ -450,6 +450,35 @@ Behavior:
   inside an active ghfs mount, and `<owner>/<repo>` are read from the
   first two path components after the mount root.
 
+### `ghfs rm`
+
+Remove a locally cloned (materialized) repo from the clone store, freeing
+the disk space used by its working tree. Database metadata — branch overrides
+(`branch_overrides`), cached repo list, tree cache, ETags — is left intact,
+so a future `ghfs promote` or mount can re-materialize the clone without
+losing the configured branch preference.
+
+Accepts either a path inside an active ghfs FUSE mount **or** a bare
+`<owner>/<repo>` pair. The bare form does not require an active mount, which
+makes it convenient for cleaning up clones when the filesystem is not running.
+
+```text
+ghfs rm acme/widgets                                 # bare owner/repo (no mount needed)
+ghfs rm ~/ghfs/acme/widgets                          # FUSE mount path
+ghfs rm ~/ghfs/acme/widgets/src/foo.rs               # deeper path; rest is ignored
+ghfs rm acme/widgets --cache-dir /tmp/ghfs-alt       # alternate cache dir
+```
+
+Flags:
+
+```text
+--cache-dir DIR    Override the cache directory for this invocation.
+```
+
+If no clone is found at `<cache_dir>/clones/<owner>/<repo>/`, the command
+prints a "no local clone" message and exits successfully (idempotent).
+On success it prints the owner/repo and the amount of disk space freed.
+
 ### `ghfs completions`
 
 Print a shell-completion script to stdout. Supported shells:

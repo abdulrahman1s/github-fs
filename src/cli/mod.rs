@@ -3,6 +3,7 @@ pub mod info;
 pub mod mount;
 pub mod promote;
 pub mod refresh;
+pub mod rm;
 pub mod status;
 pub mod unmount;
 pub mod whoami;
@@ -113,6 +114,20 @@ pub enum Command {
         /// Reset to the repo's GitHub-default branch by deleting the override.
         #[arg(long, conflicts_with = "branch")]
         default: bool,
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
+
+    /// Remove a locally cloned (materialized) repo from the clone store,
+    /// freeing disk space. Database metadata (branch overrides, cached repo
+    /// list, tree cache) is left intact so a future `ghfs promote` or mount
+    /// can re-materialize the clone without losing the configured branch
+    /// preference.
+    Rm {
+        /// Path inside an active ghfs mount *or* a bare `<owner>/<repo>`
+        /// string (e.g. `acme/widgets`). The owner and repo are inferred
+        /// from the first two path components after the mount root.
+        path: PathBuf,
         #[arg(long)]
         cache_dir: Option<PathBuf>,
     },
