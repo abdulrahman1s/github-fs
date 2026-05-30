@@ -114,6 +114,8 @@ fn end_to_end_mount_lists_repos_and_reads_a_file() {
         github_fs::CloneTrigger::Never,
         None,
         github_fs::cache::default_remote_base(),
+        Some("gists".to_string()),
+        github_fs::config::GistVisibility::All,
     );
 
     let options = vec![

@@ -50,3 +50,18 @@ CREATE TABLE IF NOT EXISTS branch_overrides (
     branch   TEXT NOT NULL,
     set_at   INTEGER NOT NULL
 );
+
+-- Gist metadata. One row per gist; refreshed atomically in a transaction.
+-- `files_json` serialises the full gist-file map (filename → {size, raw_url,
+-- truncated, content?}) so the FS can serve attrs and small-file content
+-- without a second round-trip. The schema is rebuildable — no migration
+-- framework exists yet, so cache_key is kept stable across changes.
+CREATE TABLE IF NOT EXISTS gists (
+    id          TEXT PRIMARY KEY,
+    description TEXT,
+    public      INTEGER NOT NULL,  -- bool: 0/1
+    files_json  TEXT NOT NULL,     -- serde_json of HashMap<String, GistFile>
+    created_at  TEXT NOT NULL DEFAULT '',  -- RFC 3339 creation timestamp
+    updated_at  TEXT NOT NULL DEFAULT '',  -- RFC 3339 last-edit timestamp
+    fetched_at  INTEGER NOT NULL
+);

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -98,4 +100,37 @@ pub enum TreeEntryKind {
     Tree,
     /// Submodule reference (gitlink).
     Commit,
+}
+
+/// A single file within a GitHub gist. `content` is `Some` when the API
+/// returned it inline (file is small enough); `None` / `truncated = true`
+/// means the caller must fetch via `raw_url`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GistFile {
+    pub filename: String,
+    #[serde(default)]
+    pub size: u64,
+    pub raw_url: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// A GitHub gist — a collection of named files identified by a unique `id`.
+/// `public = true` means the gist is publicly visible; `false` is a secret
+/// gist (accessible by URL but not listed publicly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Gist {
+    pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub public: bool,
+    pub files: HashMap<String, GistFile>,
+    /// RFC 3339 timestamp, e.g. "2023-01-15T10:30:00Z".
+    #[serde(default)]
+    pub created_at: String,
+    /// RFC 3339 timestamp of the most recent edit.
+    #[serde(default)]
+    pub updated_at: String,
 }

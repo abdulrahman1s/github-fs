@@ -6,8 +6,8 @@ pub mod types;
 pub use errors::GithubError;
 pub use graphql::{BranchHeadSeed, WarmupRepo};
 pub use types::{
-    Branch, BranchCommit, BranchSummary, CommitInner, GitRef, Owner, Repo, Tree, TreeEntry,
-    TreeEntryKind, User,
+    Branch, BranchCommit, BranchSummary, CommitInner, Gist, GistFile, GitRef, Owner, Repo, Tree,
+    TreeEntry, TreeEntryKind, User,
 };
 
 use bytes::Bytes;
@@ -323,6 +323,78 @@ impl GithubClient {
     ) -> Result<Bytes, GithubError> {
         let url = format!("{}/repos/{}/{}/git/blobs/{}", self.base, owner, repo, sha);
         let resp = self.send_get(&url, ACCEPT_RAW, None).await?;
+        let status = resp.status();
+        match status {
+            StatusCode::OK => resp.bytes().await.map_err(GithubError::Decode),
+            StatusCode::UNAUTHORIZED => Err(GithubError::Unauthorized),
+            StatusCode::FORBIDDEN => Err(classify_forbidden(resp).await),
+            StatusCode::NOT_FOUND => Err(GithubError::NotFound),
+            other => Err(unexpected(resp, other).await),
+        }
+    }
+
+    /// `GET /gists?per_page=100` — paginates via `Link: rel="next"`.
+    ///
+    /// Returns all gists owned by the authenticated user (both public and
+    /// secret). `etag` is sent as `If-None-Match` on page 1 only.
+    pub async fn list_gists(
+        &self,
+        etag: Option<&str>,
+    ) -> Result<Conditional<Vec<Gist>>, GithubError> {
+        let first_url = format!("{}/gists?per_page={}", self.base, PER_PAGE);
+        let mut url = first_url;
+        let mut conditional_etag = etag;
+        let mut etag_out: Option<String> = None;
+        let mut all: Vec<Gist> = Vec::new();
+
+        loop {
+            let resp = self.send_get(&url, ACCEPT_JSON, conditional_etag).await?;
+            match resp.status() {
+                StatusCode::NOT_MODIFIED => return Ok(Conditional::NotModified),
+                StatusCode::OK => {
+                    if conditional_etag.is_some() || etag_out.is_none() {
+                        etag_out = extract_etag(&resp);
+                    }
+                    let next = pagination::parse_next_link(resp.headers().get(header::LINK));
+                    let page: Vec<Gist> = resp.json().await.map_err(GithubError::Decode)?;
+                    all.extend(page);
+                    match next {
+                        Some(u) => {
+                            url = u;
+                            conditional_etag = None;
+                        }
+                        None => {
+                            return Ok(Conditional::Modified {
+                                etag: etag_out,
+                                body: all,
+                            });
+                        }
+                    }
+                }
+                StatusCode::UNAUTHORIZED => return Err(GithubError::Unauthorized),
+                StatusCode::FORBIDDEN => return Err(classify_forbidden(resp).await),
+                StatusCode::NOT_FOUND => return Err(GithubError::NotFound),
+                other => return Err(unexpected(resp, other).await),
+            }
+        }
+    }
+
+    /// Fetch the raw bytes of a gist file from its `raw_url`. Unlike the
+    /// git-blob endpoint, gist raw URLs point to gist.githubusercontent.com
+    /// and don't use GitHub API versioning headers; only the auth token is
+    /// forwarded so secret-gist files can be fetched.
+    pub async fn fetch_raw_url(&self, raw_url: &str) -> Result<Bytes, GithubError> {
+        debug!(target: "ghfs", url = raw_url, "GET raw");
+        let resp = self
+            .http
+            .get(raw_url)
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", self.token.expose()),
+            )
+            .send()
+            .await
+            .map_err(GithubError::Request)?;
         let status = resp.status();
         match status {
             StatusCode::OK => resp.bytes().await.map_err(GithubError::Decode),

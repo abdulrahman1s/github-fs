@@ -55,6 +55,24 @@
 # Default: 300 (5 minutes).
 # auto_refresh_interval_secs = 300
 
+# --- Gists ----------------------------------------------------------------
+
+# Name of the virtual gists directory that appears at the mount root.
+# Set to an empty string to disable gist support entirely.
+# The name must not collide with any GitHub owner login visible in the mount.
+# Env: GHFS_GISTS_PATH
+# Default: "gists" (enabled at <mount>/gists/).
+# gists_path = "gists"
+
+# Filter the user's gists by visibility. Applied client-side after the
+# list fetch.
+#   "all" (default)    — both public and secret gists.
+#   "public"           — only public gists.
+#   "secret"           — only secret (private) gists.
+# Env: GHFS_GISTS_VISIBILITY — accepts all, public, secret (or private).
+# Default: "all".
+# gists_visibility = "all"
+
 # --- Repo filters ----------------------------------------------------------
 
 # Which owners are visible in the mount.

@@ -85,6 +85,8 @@ pub fn run(
         cfg.clone.trigger,
         cfg.clone.fetch_depth,
         default_remote_base(),
+        cfg.gists_path.clone(),
+        cfg.gists_visibility,
     );
 
     // Warm the repo-list cache before the kernel asks for it. The first

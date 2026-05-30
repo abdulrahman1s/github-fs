@@ -139,6 +139,39 @@ impl Visibility {
     }
 }
 
+/// Filters gists by their GitHub `public` flag.
+///
+/// `All` (default) keeps both public and secret gists. `Public` keeps only
+/// gists with `public = true`; `Secret` keeps only gists with `public = false`.
+/// The check is applied client-side after the list fetch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GistVisibility {
+    #[default]
+    All,
+    Public,
+    Secret,
+}
+
+impl GistVisibility {
+    /// True iff this filter permits a gist with the given public flag.
+    pub fn allows(&self, public: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Public => public,
+            Self::Secret => !public,
+        }
+    }
+
+    fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "all" | "any" | "both" => Some(Self::All),
+            "public" => Some(Self::Public),
+            "secret" | "private" => Some(Self::Secret),
+            _ => None,
+        }
+    }
+}
+
 fn parse_bool_env(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
@@ -257,6 +290,11 @@ struct ConfigFile {
     include_forks: Option<bool>,
     visibility: Option<String>,
     clone: Option<CloneConfigFile>,
+    /// Name of the gists directory under the mount root. Empty string disables
+    /// gist support. Absent means use the default ("gists").
+    gists_path: Option<String>,
+    /// Filter gists by visibility: "all", "public", or "secret".
+    gists_visibility: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +322,15 @@ pub struct Config {
     pub visibility: Visibility,
     /// On-demand libgit2 clone settings.
     pub clone: CloneConfig,
+    /// Name of the virtual gists directory that appears at the mount root.
+    /// `None` disables gist support entirely. Defaults to `Some("gists")`.
+    ///
+    /// An empty string in the config file or the env var is normalised to
+    /// `None` (disabled). The name must not collide with any GitHub owner
+    /// login visible in the mount.
+    pub gists_path: Option<String>,
+    /// Filters gists by their `public` flag. Defaults to `All`.
+    pub gists_visibility: GistVisibility,
     /// Whether the config file existed on disk. Useful for `whoami` to report
     /// "no config file" vs "config file present but no token".
     pub config_file_present: bool,
@@ -416,6 +463,28 @@ fn resolve(file: ConfigFile, env: &HashMap<String, String>, file_present: bool) 
         })
         .unwrap_or_default();
 
+    // Empty string → disabled (None); absent → default "gists"; non-empty → that name.
+    let gists_path = match env
+        .get("GHFS_GISTS_PATH")
+        .cloned()
+        .or(file.gists_path)
+        .as_deref()
+    {
+        None => Some("gists".to_string()),
+        Some("") => None,
+        Some(s) => Some(s.to_string()),
+    };
+
+    let gists_visibility = env
+        .get("GHFS_GISTS_VISIBILITY")
+        .and_then(|s| GistVisibility::from_str_opt(s))
+        .or_else(|| {
+            file.gists_visibility
+                .as_deref()
+                .and_then(GistVisibility::from_str_opt)
+        })
+        .unwrap_or_default();
+
     Config {
         token,
         mount_path,
@@ -431,6 +500,8 @@ fn resolve(file: ConfigFile, env: &HashMap<String, String>, file_present: bool) 
             fetch_depth,
             url_protocol: clone_url_protocol,
         },
+        gists_path,
+        gists_visibility,
         config_file_present: file_present,
     }
 }
@@ -970,5 +1041,79 @@ url_protocol = "ssh""#,
         assert!(f.allows("rust-lang", Some("alice")));
         assert!(f.allows("Abdulrahman", None));
         assert!(!f.allows("someone-else", Some("alice")));
+    }
+
+    #[test]
+    fn gists_path_defaults_to_gists() {
+        let cfg = resolve(ConfigFile::default(), &HashMap::new(), false);
+        assert_eq!(cfg.gists_path.as_deref(), Some("gists"));
+    }
+
+    #[test]
+    fn gists_path_empty_string_disables() {
+        let cf: ConfigFile = toml::from_str(r#"gists_path = """#).unwrap();
+        let cfg = resolve(cf, &HashMap::new(), true);
+        assert_eq!(cfg.gists_path, None);
+    }
+
+    #[test]
+    fn gists_path_custom_name() {
+        let cf: ConfigFile = toml::from_str(r#"gists_path = "my-gists""#).unwrap();
+        let cfg = resolve(cf, &HashMap::new(), true);
+        assert_eq!(cfg.gists_path.as_deref(), Some("my-gists"));
+    }
+
+    #[test]
+    fn gists_path_env_overrides_file() {
+        let cf: ConfigFile = toml::from_str(r#"gists_path = "file-name""#).unwrap();
+        let cfg = resolve(cf, &env(&[("GHFS_GISTS_PATH", "env-name")]), true);
+        assert_eq!(cfg.gists_path.as_deref(), Some("env-name"));
+    }
+
+    #[test]
+    fn gists_path_env_empty_disables() {
+        let cfg = resolve(
+            ConfigFile::default(),
+            &env(&[("GHFS_GISTS_PATH", "")]),
+            false,
+        );
+        assert_eq!(cfg.gists_path, None);
+    }
+
+    #[test]
+    fn gists_visibility_defaults_to_all() {
+        let cfg = resolve(ConfigFile::default(), &HashMap::new(), false);
+        assert_eq!(cfg.gists_visibility, GistVisibility::All);
+    }
+
+    #[test]
+    fn gists_visibility_parses_from_toml() {
+        for (raw, expected) in [
+            (r#"gists_visibility = "all""#, GistVisibility::All),
+            (r#"gists_visibility = "public""#, GistVisibility::Public),
+            (r#"gists_visibility = "secret""#, GistVisibility::Secret),
+            (r#"gists_visibility = "private""#, GistVisibility::Secret),
+        ] {
+            let cf: ConfigFile = toml::from_str(raw).unwrap();
+            let cfg = resolve(cf, &HashMap::new(), true);
+            assert_eq!(cfg.gists_visibility, expected, "raw: {raw}");
+        }
+    }
+
+    #[test]
+    fn gists_visibility_env_overrides_file() {
+        let cf: ConfigFile = toml::from_str(r#"gists_visibility = "all""#).unwrap();
+        let cfg = resolve(cf, &env(&[("GHFS_GISTS_VISIBILITY", "secret")]), true);
+        assert_eq!(cfg.gists_visibility, GistVisibility::Secret);
+    }
+
+    #[test]
+    fn gists_visibility_allows_matches_public_flag() {
+        assert!(GistVisibility::All.allows(true));
+        assert!(GistVisibility::All.allows(false));
+        assert!(GistVisibility::Public.allows(true));
+        assert!(!GistVisibility::Public.allows(false));
+        assert!(!GistVisibility::Secret.allows(true));
+        assert!(GistVisibility::Secret.allows(false));
     }
 }

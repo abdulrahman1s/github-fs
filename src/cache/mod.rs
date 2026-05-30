@@ -18,3 +18,6 @@ pub const OWNED_USER_REPOS_ETAG_KEY: &str = "owned_user_repos_v1";
 /// variant (no `affiliation=owner` query param), so the ETag space is
 /// distinct.
 pub const ALL_USER_REPOS_ETAG_KEY: &str = "all_user_repos_v1";
+
+/// Etag cache key for the authenticated user's gist list.
+pub const USER_GISTS_ETAG_KEY: &str = "user_gists_v1";

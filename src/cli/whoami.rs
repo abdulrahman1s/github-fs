@@ -56,6 +56,8 @@ mod tests {
             include_forks: false,
             visibility: crate::config::Visibility::default(),
             clone: crate::config::CloneConfig::default(),
+            gists_path: Some("gists".to_string()),
+            gists_visibility: crate::config::GistVisibility::default(),
             config_file_present: false,
         }
     }

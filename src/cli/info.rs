@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::cache::MetaCache;
+use crate::cache::{MetaCache, USER_GISTS_ETAG_KEY};
 use crate::cli::promote::{parse_fuse_path, resolve_token};
 use crate::config::Config;
-use crate::github::{Conditional, GithubClient, Repo, RepoFilter};
+use crate::github::{Conditional, Gist, GithubClient, Repo, RepoFilter};
 
 /// `ghfs info` — print repository metadata for the repo identified by a
 /// FUSE-mount path. Reads the cached repo list first; falls back to a live
@@ -37,6 +37,15 @@ pub async fn run(
     let client = GithubClient::new(token).context("building github client")?;
 
     let (owner, name) = parse_fuse_path(&path_spec)?;
+
+    // Detect gist paths: the "owner" segment matches the configured gists_path.
+    if cfg.gists_path.as_deref() == Some(owner.as_str()) {
+        // `name` is the gist ID (or possibly a filename — we show the gist either way).
+        let gist = find_gist(&client, &meta, &name).await?;
+        print_gist(&gist);
+        return Ok(());
+    }
+
     let repo = find_repo(&client, &meta, &cfg, &owner, &name).await?;
     let effective_branch = meta
         .get_branch_override(repo.id)
@@ -82,6 +91,73 @@ async fn find_repo(
                  are you authenticated for that repo?"
             )
         })
+}
+
+async fn find_gist(client: &GithubClient, meta: &MetaCache, gist_id: &str) -> Result<Gist> {
+    if let Ok(cached) = meta.get_gists()
+        && let Some(g) = cached.into_iter().find(|g| g.id == gist_id)
+    {
+        return Ok(g);
+    }
+    // Cache miss — fetch the full list (we don't have a single-gist endpoint
+    // in GithubClient yet; the list is cheap and also warms the cache).
+    let etag = meta.get_etag(USER_GISTS_ETAG_KEY).ok().flatten();
+    let result = client
+        .list_gists(etag.as_deref())
+        .await
+        .context("listing user gists")?;
+    let gists = match result {
+        Conditional::Modified { etag, body } => {
+            let _ = meta.put_gists(&body);
+            if let Some(e) = etag {
+                let _ = meta.put_etag(USER_GISTS_ETAG_KEY, &e);
+            }
+            body
+        }
+        Conditional::NotModified => meta.get_gists().context("reading cached gists")?,
+    };
+    gists
+        .into_iter()
+        .find(|g| g.id == gist_id)
+        .ok_or_else(|| anyhow!("gist {gist_id} not found in the user's gist list"))
+}
+
+fn print_gist(gist: &Gist) {
+    let url = format!("https://gist.github.com/{}", gist.id);
+    let description = gist
+        .description
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("(none)");
+    let visibility = if gist.public { "public" } else { "secret" };
+    let file_count = gist.files.len();
+    let created = if gist.created_at.is_empty() {
+        "(unknown)".to_owned()
+    } else {
+        gist.created_at.clone()
+    };
+    let updated = if gist.updated_at.is_empty() {
+        "(unknown)".to_owned()
+    } else {
+        gist.updated_at.clone()
+    };
+
+    println!("{}", gist.id);
+    println!("  url:         {url}");
+    println!("  description: {description}");
+    println!("  visibility:  {visibility}");
+    println!("  files:       {file_count}");
+    println!("  created:     {created}");
+    println!("  updated:     {updated}");
+    if !gist.files.is_empty() {
+        println!("  file list:");
+        let mut names: Vec<&str> = gist.files.keys().map(String::as_str).collect();
+        names.sort();
+        for name in names {
+            let f = &gist.files[name];
+            println!("    {} ({} bytes)", f.filename, f.size);
+        }
+    }
 }
 
 fn print_repo(repo: &Repo, override_branch: Option<&str>) {

@@ -8,19 +8,21 @@ use crate::fs::inode::InodeKind;
 
 const BLOCK_SIZE: u32 = 4096;
 
-/// Build a [`FileAttr`] for `(ino, kind)`. All timestamps share the same
-/// `now` value (typically the mount time) since GitHub doesn't give us
-/// per-file mtimes through the tree API.
+/// Build a [`FileAttr`] for `(ino, kind)`. Most timestamps use `now` (the
+/// mount time) since GitHub's tree API doesn't expose per-blob mtimes.
+/// Exception: gist inodes carry real `created_at` / `updated_at` timestamps
+/// from the API, so `ls -la` on gist files shows actual modification times.
 pub fn build_attr(ino: u64, kind: &InodeKind, now: SystemTime, uid: u32, gid: u32) -> FileAttr {
     let (size, file_type, perm, nlink) = attrs_for(kind);
+    let (mtime, crtime) = stored_times(kind, now);
     FileAttr {
         ino,
         size,
         blocks: size.div_ceil(512),
         atime: now,
-        mtime: now,
-        ctime: now,
-        crtime: now,
+        mtime,
+        ctime: mtime,
+        crtime,
         kind: file_type,
         perm,
         nlink,
@@ -29,6 +31,17 @@ pub fn build_attr(ino: u64, kind: &InodeKind, now: SystemTime, uid: u32, gid: u3
         rdev: 0,
         blksize: BLOCK_SIZE,
         flags: 0,
+    }
+}
+
+/// Returns `(mtime, crtime)` for an inode. Gist inodes carry real timestamps
+/// from the GitHub API; all other kinds fall back to `now` (mount time).
+fn stored_times(kind: &InodeKind, now: SystemTime) -> (SystemTime, SystemTime) {
+    match kind {
+        InodeKind::Gist { mtime, crtime, .. } | InodeKind::GistFile { mtime, crtime, .. } => {
+            (*mtime, *crtime)
+        }
+        _ => (now, now),
     }
 }
 
@@ -76,7 +89,10 @@ fn attrs_for(kind: &InodeKind) -> (u64, FileType, u16, u32) {
         | InodeKind::Owner { .. }
         | InodeKind::Repo { .. }
         | InodeKind::Dir { .. }
-        | InodeKind::Submodule { .. } => (0, FileType::Directory, 0o555, 2),
+        | InodeKind::Submodule { .. }
+        | InodeKind::GistsRoot
+        | InodeKind::Gist { .. } => (0, FileType::Directory, 0o555, 2),
+        InodeKind::GistFile { size, .. } => (*size, FileType::RegularFile, 0o444, 1),
         InodeKind::File {
             size, executable, ..
         } => (
@@ -98,8 +114,10 @@ pub fn kind_to_filetype(kind: &InodeKind) -> FileType {
         | InodeKind::Owner { .. }
         | InodeKind::Repo { .. }
         | InodeKind::Dir { .. }
-        | InodeKind::Submodule { .. } => FileType::Directory,
-        InodeKind::File { .. } => FileType::RegularFile,
+        | InodeKind::Submodule { .. }
+        | InodeKind::GistsRoot
+        | InodeKind::Gist { .. } => FileType::Directory,
+        InodeKind::File { .. } | InodeKind::GistFile { .. } => FileType::RegularFile,
         InodeKind::Symlink { .. } => FileType::Symlink,
     }
 }

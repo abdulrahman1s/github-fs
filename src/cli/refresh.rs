@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, anyhow};
 use tracing::{info, warn};
 
-use crate::cache::MetaCache;
+use crate::cache::{MetaCache, USER_GISTS_ETAG_KEY};
 use crate::config::{Config, token::Token};
 use crate::github::{Conditional, GithubClient, Repo, RepoFilter};
 
@@ -40,8 +40,15 @@ pub async fn run(
         RepoFilter::new(cfg.owners.clone(), cfg.include_forks).with_visibility(cfg.visibility);
 
     let report = refresh_repos_with_report(&client, &meta, &filter).await?;
+    let gist_count = refresh_gists(&client, &meta).await.unwrap_or_else(|e| {
+        warn!(error = %e, "gist refresh failed; skipping");
+        0
+    });
     let events = notify_live_mounts(&cache_dir);
-    print!("{}", render_refresh_output(&report, &meta_path, &events));
+    print!(
+        "{}",
+        render_refresh_output(&report, gist_count, &meta_path, &events)
+    );
     Ok(())
 }
 
@@ -240,6 +247,28 @@ pub async fn refresh_repos_with_report(
     Ok(report)
 }
 
+/// Force a fresh, unconditional fetch of the user's gist list and persist
+/// the result. Returns the number of gists after filtering.
+pub async fn refresh_gists(client: &GithubClient, meta: &MetaCache) -> Result<usize> {
+    let result = client
+        .list_gists(None)
+        .await
+        .context("listing user gists")?;
+    match result {
+        Conditional::Modified { etag, body } => {
+            meta.put_gists(&body).context("writing gists to cache")?;
+            if let Some(e) = etag {
+                meta.put_etag(USER_GISTS_ETAG_KEY, &e)
+                    .context("writing gist etag to cache")?;
+            }
+            Ok(body.len())
+        }
+        Conditional::NotModified => Err(anyhow!(
+            "github returned 304 to an unconditional request — refusing to overwrite cache"
+        )),
+    }
+}
+
 fn resolve_token(cli: Option<String>, cfg: &Config) -> Option<Token> {
     cli.filter(|s| !s.is_empty())
         .map(Token::new)
@@ -277,11 +306,12 @@ fn repo_full_name(repo: &Repo) -> String {
 
 fn render_refresh_output(
     report: &RefreshReport,
+    gist_count: usize,
     meta_path: &Path,
     events: &[NotifyEvent],
 ) -> String {
     let mut out = String::new();
-    writeln!(&mut out, "Repo cache refreshed").unwrap();
+    writeln!(&mut out, "Cache refreshed").unwrap();
     writeln!(&mut out, "  cache: {}", meta_path.display()).unwrap();
     writeln!(
         &mut out,
@@ -291,6 +321,7 @@ fn render_refresh_output(
         report.removed.len()
     )
     .unwrap();
+    writeln!(&mut out, "  gists: {gist_count} total").unwrap();
 
     if report.added.is_empty() && report.removed.is_empty() {
         writeln!(&mut out).unwrap();
@@ -453,10 +484,11 @@ mod tests {
             mount_path: "/mnt/ghfs".to_string(),
         }];
 
-        let rendered = render_refresh_output(&report, Path::new("/tmp/ghfs/meta.db"), &events);
+        let rendered = render_refresh_output(&report, 5, Path::new("/tmp/ghfs/meta.db"), &events);
 
-        assert!(rendered.contains("Repo cache refreshed"));
+        assert!(rendered.contains("Cache refreshed"));
         assert!(rendered.contains("repos: 2 total, 1 added, 1 removed"));
+        assert!(rendered.contains("gists: 5 total"));
         assert!(
             rendered.contains("+ abdul/new (private, fork, default: trunk) - newly visible repo")
         );
@@ -472,7 +504,7 @@ mod tests {
             removed: Vec::new(),
         };
 
-        let rendered = render_refresh_output(&report, Path::new("/tmp/ghfs/meta.db"), &[]);
+        let rendered = render_refresh_output(&report, 0, Path::new("/tmp/ghfs/meta.db"), &[]);
 
         assert!(rendered.contains("Changes: none"));
         assert!(rendered.contains("Live mounts:\n  none"));

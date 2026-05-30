@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::config::{CloneTrigger, CloneUrlProtocol, Config, Owners, Visibility};
+use crate::config::{CloneTrigger, CloneUrlProtocol, Config, GistVisibility, Owners, Visibility};
 
 /// `ghfs config` — print the resolved configuration: effective values after
 /// merging the config file, environment variables, and built-in defaults.
@@ -72,19 +72,32 @@ pub fn run(cfg: Config) -> Result<()> {
         .as_deref()
         .unwrap_or("(not set, default: ghfs=info,warn)");
 
-    println!("config file:    {path_status}");
-    println!("token:          {token_status}");
-    println!("cache dir:      {}", cfg.cache_dir.display());
-    println!("mount path:     {mount_str}");
-    println!("log level:      {log_str}");
-    println!("cache TTL:      {}s", cfg.cache_ttl_secs);
-    println!("auto-refresh:   {refresh_str}");
-    println!("owners:         {owners_str}");
-    println!("include forks:  {}", cfg.include_forks);
-    println!("visibility:     {visibility_str}");
-    println!("clone trigger:  {trigger_str}");
-    println!("clone depth:    {depth_str}");
-    println!("clone protocol: {protocol_str}");
+    let gists_path_str = cfg
+        .gists_path
+        .as_deref()
+        .unwrap_or("(disabled — set gists_path to enable)");
+
+    let gists_visibility_str = match cfg.gists_visibility {
+        GistVisibility::All => "all",
+        GistVisibility::Public => "public",
+        GistVisibility::Secret => "secret",
+    };
+
+    println!("config file:       {path_status}");
+    println!("token:             {token_status}");
+    println!("cache dir:         {}", cfg.cache_dir.display());
+    println!("mount path:        {mount_str}");
+    println!("log level:         {log_str}");
+    println!("cache TTL:         {}s", cfg.cache_ttl_secs);
+    println!("auto-refresh:      {refresh_str}");
+    println!("owners:            {owners_str}");
+    println!("include forks:     {}", cfg.include_forks);
+    println!("visibility:        {visibility_str}");
+    println!("gists path:        {gists_path_str}");
+    println!("gists visibility:  {gists_visibility_str}");
+    println!("clone trigger:     {trigger_str}");
+    println!("clone depth:       {depth_str}");
+    println!("clone protocol:    {protocol_str}");
 
     Ok(())
 }

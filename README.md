@@ -19,9 +19,10 @@ so `vim`, `git commit`, and `git push` flow straight through the mount.
   rust-lang/
     rust/
       ...
-  torvalds/
-    linux/
-      ...
+  gists/
+    aa5a315d61ae9438b18d/
+      hello.py
+      notes.md
 ```
 
 ## See for yourself
@@ -84,6 +85,10 @@ just becomes writable, backed by a real git checkout.
 - **Filter what shows up.** Yourself, everything visible, or an owner
   allowlist. Hide forks; show only private or only public. See
   [DOCS.md](DOCS.md#filtering-which-repos-appear).
+- **Gists too.** A `gists/` directory at the mount root lists all your
+  GitHub gists (public and secret), each as a directory of its files.
+  Filter by visibility (`gists_visibility = "public"` / `"secret"`);
+  disable entirely with `gists_path = ""`. See [DOCS.md](DOCS.md#gist-support).
 - **Clone-on-demand.** Let `ghfs` auto-promote repos the first time
   you touch them, no manual step. See [DOCS.md](DOCS.md#clone-on-demand).
 

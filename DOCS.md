@@ -596,11 +596,19 @@ background poll.
       README.md
       src/
         ...
+  gists/                  # virtual gists directory (configurable name)
+    <gist-id>/            # one directory per gist
+      hello.py
+      notes.md
 ```
 
 - Two-level layout: the mount root lists owners (users / orgs) that your
   token can see at least one repo under; each owner dir lists the repos
   for that owner.
+- A `gists/` directory (name configurable via `gists_path`; disabled by
+  setting it to an empty string) lists the authenticated user's gists.
+  Each gist appears as a subdirectory named by its GitHub ID, containing
+  the gist's files. Gist files are read-only.
 - Each repo directory mirrors a single branch's `HEAD` commit tree.
 - That branch is the repo's **effective branch**:
   - the override set by [`ghfs branch`](#ghfs-branch) for this repo, or
@@ -619,10 +627,11 @@ This means stable URIs like:
 ```sh
 cat ~/ghfs/abdulrahman1s/github-fs/Cargo.toml
 rg fn ~/ghfs/rust-lang/rust/src
+cat ~/ghfs/gists/aa5a315d61ae9438b18d/hello.py
 ```
 
-always reflect what GitHub currently has on the effective branch,
-modulo the branch-head ETag cache TTL.
+always reflect what GitHub currently has on the effective branch (for
+repos) or the latest gist snapshot, modulo the ETag cache TTL.
 
 ## Mount semantics
 
@@ -683,6 +692,14 @@ include_forks  = false
 # "all" (default), "public" / "public-only", "private" / "private-only".
 visibility     = "all"
 
+# Name of the virtual gists directory at the mount root.
+# Set to "" to disable gist support.
+gists_path     = "gists"              # default: "gists" (<mount>/gists/)
+
+# Filter the user's gists by visibility.
+# "all" (default), "public", "secret" (secret = GitHub's private gists).
+gists_visibility = "all"
+
 # On-demand libgit2 clone (opt-in). When enabled, ghfs maintains a non-bare
 # clone of each visited repo under <cache_dir>/clones/<owner>/<repo>/ and
 # serves tree listings + file reads from the local object DB once the clone
@@ -721,6 +738,23 @@ The visibility check is applied client-side, alongside the fork and
 owner filters. It does *not* change the fetch URL or ETag cache key, so
 switching `visibility` between sessions retrims the same cached list
 rather than triggering a refetch.
+
+#### Gist support
+
+| `gists_visibility` value | Effect |
+| ------------------------ | ------ |
+| `"all"` *(default)* | Both public and secret gists appear. |
+| `"public"` | Only gists with GitHub's `public = true` flag. |
+| `"secret"` / `"private"` | Only secret (non-public) gists. |
+
+Set `gists_path = ""` (empty string) or `GHFS_GISTS_PATH=""` to disable
+the gists directory entirely. The default name is `"gists"`, which means
+the directory appears at `<mount>/gists/`.
+
+Gist files are always read-only inside the mount. File content is fetched
+on the first `open` and cached in the blob store. Small files (those
+returned inline in the GitHub API list response) skip the extra HTTP
+round-trip entirely.
 
 #### Clone-on-demand
 
@@ -842,6 +876,8 @@ Notes:
 | `GHFS_CLONE_TRIGGER` | Override `[clone] trigger`. Accepts `never`/`off`/`disabled`, `on_list`/`on-list`/`list`, `on_read`/`on-read`/`read`, or `on_access`/`on-access`/`access`. |
 | `GHFS_CLONE_FETCH_DEPTH` | Override `[clone] fetch_depth`. Positive integer = shallow clone depth; `0` = full history (same as unset). |
 | `GHFS_CLONE_URL_PROTOCOL` | Override `[clone] url_protocol`. Accepts `https`/`http` (default) or `ssh`; controls the persisted `origin` URL in materialized clones. |
+| `GHFS_GISTS_PATH` | Override `gists_path`. Name of the gists directory at the mount root. Empty string disables gist support. |
+| `GHFS_GISTS_VISIBILITY` | Override `gists_visibility`. Accepts `all`, `public`, or `secret` (`private` also accepted as an alias for `secret`). |
 | `RUST_LOG` | Standard `tracing` env var; lower precedence than `GHFS_LOG_LEVEL`. |
 
 ### CLI flags
@@ -875,14 +911,16 @@ Per-subcommand flags are listed under [Subcommands](#subcommands).
 | Table | Purpose |
 | ----- | ------- |
 | `repos` | Owner/name/default-branch list for the authenticated user. |
-| `etags` | ETags for cacheable list endpoints (`user_repos_v1`, etc.). |
+| `etags` | ETags for cacheable list endpoints (`user_repos_v1`, `user_gists_v1`). |
 | `branch_heads` | Per-branch HEAD commit SHA plus its ETag. |
 | `trees` | Recursive trees, keyed by their tree SHA. Immutable, written `INSERT OR IGNORE`. |
 | `branch_overrides` | Per-repo override (set via `ghfs branch`) that swaps which branch the mount surfaces. Absent → use the repo's GitHub default. |
+| `gists` | Gist metadata (ID, description, public flag, files JSON) for the authenticated user. Refreshed atomically. |
 
 Trees and blobs are **content-addressed**: they're keyed by their git
-SHA. They never need invalidation. The cache is rebuildable — wipe
-`~/.cache/ghfs/` and the next access will refill.
+SHA (or a synthetic key for gist files). They never need invalidation.
+The cache is rebuildable — wipe `~/.cache/ghfs/` and the next access
+will refill.
 
 ### Blob store
 

@@ -19,10 +19,10 @@ use tokio::runtime::Handle;
 use tracing::{debug, error, info, warn};
 
 use crate::cache::clones::CloneProgress;
-use crate::cache::{BlobStore, CloneStore, MetaCache};
-use crate::config::CloneTrigger;
+use crate::cache::{BlobStore, CloneStore, MetaCache, USER_GISTS_ETAG_KEY};
+use crate::config::{CloneTrigger, GistVisibility};
 use crate::github::{
-    Conditional, GithubClient, GithubError, Repo, RepoFilter, Tree, TreeEntry, TreeEntryKind,
+    Conditional, Gist, GithubClient, GithubError, Repo, RepoFilter, Tree, TreeEntry, TreeEntryKind,
 };
 
 use self::attr::{
@@ -111,6 +111,12 @@ pub struct Ghfs {
     /// order as the kernel's `REPO_ENTRY_TTL`, so the user-visible
     /// promote-pickup latency is unchanged.
     clone_state: RwLock<HashMap<u64, CloneState>>,
+    /// Name of the virtual gists directory at the mount root. `None` = disabled.
+    gists_path: Option<String>,
+    gists_visibility: GistVisibility,
+    /// Session-level gist list cache. Populated on first access (readdir on
+    /// GistsRoot or any gist lookup) and held for the life of the mount.
+    gist_cache: Arc<RwLock<Option<Arc<GistSnapshot>>>>,
     /// Single timestamp used for all file attrs in this mount session. GitHub's
     /// tree API doesn't surface per-blob mtimes, so giving everything the same
     /// (mount-time) timestamp is the cheapest sensible answer.
@@ -131,6 +137,8 @@ impl Ghfs {
         clone_trigger: CloneTrigger,
         clone_fetch_depth: Option<u32>,
         clone_remote_base: String,
+        gists_path: Option<String>,
+        gists_visibility: GistVisibility,
     ) -> Self {
         let uid = unsafe { libc::geteuid() };
         let gid = unsafe { libc::getegid() };
@@ -154,6 +162,9 @@ impl Ghfs {
             clone_remote_base,
             clone_attempted: RwLock::new(std::collections::HashSet::new()),
             clone_state: RwLock::new(HashMap::new()),
+            gists_path,
+            gists_visibility,
+            gist_cache: Arc::new(RwLock::new(None)),
             now: SystemTime::now(),
             uid,
             gid,
@@ -579,6 +590,105 @@ impl Ghfs {
         })
     }
 
+    /// Return the user's gists, filtered by `gists_visibility`. Pinned to a
+    /// session snapshot: once populated we don't refetch within a mount.
+    ///
+    /// Load order: session cache → SQLite → GitHub API (ETag-conditional).
+    fn list_gists(&self) -> Result<Arc<GistSnapshot>, GhfsError> {
+        if let Some(snap) = self
+            .gist_cache
+            .read()
+            .expect("Ghfs.gist_cache poisoned")
+            .as_ref()
+            .cloned()
+        {
+            return Ok(snap);
+        }
+
+        // Try SQLite — avoids a GitHub round-trip on a warm restart.
+        let cached = self.meta.get_gists()?;
+        if !cached.is_empty() {
+            let filtered = self.apply_gist_visibility(cached);
+            let snap = Arc::new(GistSnapshot::new(filtered));
+            debug!(gists = snap.len(), "gist snapshot loaded from sqlite");
+            *self.gist_cache.write().expect("Ghfs.gist_cache poisoned") = Some(snap.clone());
+            return Ok(snap);
+        }
+
+        // Fetch from GitHub API.
+        let client = self.client.clone();
+        let etag = self.meta.get_etag(USER_GISTS_ETAG_KEY).ok().flatten();
+        debug!(etag = ?etag, "fetching gist list from github");
+        let result = self
+            .handle
+            .block_on(async move { client.list_gists(etag.as_deref()).await })?;
+
+        let gists = match result {
+            Conditional::Modified { etag, body } => {
+                if let Some(ref e) = etag {
+                    let _ = self.meta.put_etag(USER_GISTS_ETAG_KEY, e);
+                }
+                if let Err(e) = self.meta.put_gists(&body) {
+                    warn!(error = %e, "failed to persist gists to sqlite cache");
+                }
+                body
+            }
+            Conditional::NotModified => self.meta.get_gists()?,
+        };
+
+        let filtered = self.apply_gist_visibility(gists);
+        let snap = Arc::new(GistSnapshot::new(filtered));
+        debug!(gists = snap.len(), "gist snapshot cached");
+        *self.gist_cache.write().expect("Ghfs.gist_cache poisoned") = Some(snap.clone());
+        Ok(snap)
+    }
+
+    fn apply_gist_visibility(&self, gists: Vec<Gist>) -> Vec<Gist> {
+        gists
+            .into_iter()
+            .filter(|g| self.gists_visibility.allows(g.public))
+            .collect()
+    }
+
+    /// Ensure the content of a gist file is present in the blob store.
+    ///
+    /// Tries inline content from the session gist cache first (zero network
+    /// cost for non-truncated files). Falls back to fetching `raw_url` for
+    /// truncated files or when the inline content is absent.
+    fn ensure_gist_file(
+        &self,
+        gist_id: &str,
+        filename: &str,
+        raw_url: &str,
+        blob_key: &str,
+    ) -> Result<(), GhfsError> {
+        if self.blobs.contains(blob_key) {
+            return Ok(());
+        }
+
+        // Use inline content when available — avoids a network round-trip for
+        // the common case (small gist files returned in the list response).
+        if let Ok(snap) = self.list_gists()
+            && let Some(gist) = snap.get(gist_id)
+            && let Some(file) = gist.files.get(filename)
+            && !file.truncated
+            && let Some(ref content) = file.content
+        {
+            self.blobs.put(blob_key, content.as_bytes())?;
+            return Ok(());
+        }
+
+        // Fetch from the raw URL (used for large/truncated files).
+        let client = self.client.clone();
+        let url = raw_url.to_string();
+        debug!(gist_id, filename, url, "fetching gist file from raw_url");
+        let bytes = self
+            .handle
+            .block_on(async move { client.fetch_raw_url(&url).await })?;
+        self.blobs.put(blob_key, &bytes)?;
+        Ok(())
+    }
+
     /// Kick off a tokio task that pre-fetches everything `ls` would touch
     /// before the kernel asks for it:
     ///   1. The user's repo list (drives the top-level directory).
@@ -648,20 +758,33 @@ impl Ghfs {
         }
     }
 
+    /// Clonable handle that re-fetches the gist list and swaps the
+    /// in-memory snapshot. Mirrors `repo_refresh_handle` so the same
+    /// auto-refresh and SIGUSR1 paths cover both repos and gists.
+    pub fn gist_refresh_handle(&self) -> GistRefreshHandle {
+        GistRefreshHandle {
+            client: self.client.clone(),
+            meta: self.meta.clone(),
+            gist_cache: Arc::clone(&self.gist_cache),
+            gists_visibility: self.gists_visibility,
+        }
+    }
+
     /// Spawn a background task that periodically re-fetches the repo list
-    /// so repos created on GitHub mid-session appear in the mount without
-    /// a remount. Repeats lean on the ETag stored in `etags`/`branch_heads`
-    /// so the steady state is a 304 per tick.
+    /// and gist list so changes on GitHub appear in the mount without a
+    /// remount. Repeats lean on the ETags stored in SQLite so the steady
+    /// state is a 304 per tick per resource.
     ///
-    /// Only the repo *snapshot* is refreshed — already-allocated inodes
+    /// Only the in-memory snapshots are refreshed — already-allocated inodes
     /// keep their identity, so a shell `cwd` inside a repo is unaffected.
-    /// Newly-discovered repos become visible on the next kernel readdir
-    /// of the relevant owner dir (subject to the dentry TTL).
+    /// Newly-discovered repos/gists become visible on the next kernel
+    /// readdir (subject to the dentry TTL).
     pub fn spawn_auto_refresh(&self, interval: Duration) {
-        let handle = self.repo_refresh_handle();
+        let repo_handle = self.repo_refresh_handle();
+        let gist_handle = self.gist_refresh_handle();
         info!(
             interval_secs = interval.as_secs(),
-            "scheduling repo-list auto-refresh"
+            "scheduling repo-list and gist-list auto-refresh"
         );
         self.handle.spawn(async move {
             let mut ticker = tokio::time::interval(interval);
@@ -671,20 +794,25 @@ impl Ghfs {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                match handle.refresh_now().await {
+                match repo_handle.refresh_now().await {
                     Ok(n) => debug!(repos = n, "auto-refresh: repo snapshot updated"),
                     Err(e) => warn!(error = %e, "auto-refresh: repo list refresh failed"),
+                }
+                match gist_handle.refresh_now().await {
+                    Ok(n) => debug!(gists = n, "auto-refresh: gist snapshot updated"),
+                    Err(e) => warn!(error = %e, "auto-refresh: gist list refresh failed"),
                 }
             }
         });
     }
 
-    /// Spawn a task that listens for SIGUSR1 and refreshes the snapshot
-    /// each time. `ghfs refresh` sends this signal after writing the
-    /// fresh list to sqlite, so the running mount picks it up
-    /// immediately without waiting for the auto-refresh tick.
+    /// Spawn a task that listens for SIGUSR1 and refreshes both the repo
+    /// and gist snapshots. `ghfs refresh` sends this signal after writing
+    /// fresh data to SQLite so the running mount picks it up immediately
+    /// without waiting for the auto-refresh tick.
     pub fn spawn_refresh_signal_listener(&self) {
-        let handle = self.repo_refresh_handle();
+        let repo_handle = self.repo_refresh_handle();
+        let gist_handle = self.gist_refresh_handle();
         self.handle.spawn(async move {
             use tokio::signal::unix::{SignalKind, signal};
             let mut sigusr1 = match signal(SignalKind::user_defined1()) {
@@ -694,11 +822,15 @@ impl Ghfs {
                     return;
                 }
             };
-            info!("listening for SIGUSR1 to refresh repo list on demand");
+            info!("listening for SIGUSR1 to refresh repo and gist lists on demand");
             while sigusr1.recv().await.is_some() {
-                match handle.refresh_now().await {
+                match repo_handle.refresh_now().await {
                     Ok(n) => info!(repos = n, "SIGUSR1 refresh: repo snapshot updated"),
                     Err(e) => warn!(error = %e, "SIGUSR1 refresh: repo list refresh failed"),
+                }
+                match gist_handle.refresh_now().await {
+                    Ok(n) => info!(gists = n, "SIGUSR1 refresh: gist snapshot updated"),
+                    Err(e) => warn!(error = %e, "SIGUSR1 refresh: gist list refresh failed"),
                 }
             }
         });
@@ -1103,6 +1235,15 @@ impl Ghfs {
                     debug!(path = "/.git", "local git metadata probe -> ENOENT");
                     return Ok(None);
                 }
+                // Check gists directory before falling through to owner lookup.
+                if let Some(ref gp) = self.gists_path
+                    && name == gp
+                {
+                    return Ok(Some(
+                        self.inodes
+                            .lookup_or_create(parent_ino, name, || InodeKind::GistsRoot),
+                    ));
+                }
                 let repos = self.list_repos()?;
                 if !repos.has_owner(name) {
                     return Ok(None);
@@ -1113,6 +1254,47 @@ impl Ghfs {
                 Ok(Some(self.inodes.lookup_or_create(parent_ino, name, || {
                     InodeKind::Owner {
                         login: name.to_string(),
+                    }
+                })))
+            }
+            InodeKind::GistsRoot => {
+                let gists = self.list_gists()?;
+                let Some(gist) = gists.get(name) else {
+                    return Ok(None);
+                };
+                let gist_id = gist.id.clone();
+                let mtime = parse_github_time(&gist.updated_at);
+                let crtime = parse_github_time(&gist.created_at);
+                Ok(Some(self.inodes.lookup_or_create(parent_ino, name, || {
+                    InodeKind::Gist {
+                        gist_id,
+                        mtime,
+                        crtime,
+                    }
+                })))
+            }
+            InodeKind::Gist { gist_id, .. } => {
+                let gists = self.list_gists()?;
+                let Some(gist) = gists.get(gist_id) else {
+                    return Ok(None);
+                };
+                let Some(file) = gist.files.get(name) else {
+                    return Ok(None);
+                };
+                let gist_id = gist_id.clone();
+                let file_filename = file.filename.clone();
+                let file_size = file.size;
+                let file_raw_url = file.raw_url.clone();
+                let mtime = parse_github_time(&gist.updated_at);
+                let crtime = parse_github_time(&gist.created_at);
+                Ok(Some(self.inodes.lookup_or_create(parent_ino, name, || {
+                    InodeKind::GistFile {
+                        gist_id,
+                        filename: file_filename,
+                        size: file_size,
+                        raw_url: file_raw_url,
+                        mtime,
+                        crtime,
                     }
                 })))
             }
@@ -1253,7 +1435,7 @@ impl Ghfs {
         match kind {
             InodeKind::Root => {
                 let repos = self.list_repos()?;
-                Ok(repos
+                let mut children: Vec<DirChild> = repos
                     .owners()
                     .map(|login| {
                         let name = login.to_string();
@@ -1265,6 +1447,67 @@ impl Ghfs {
                                 .lookup_or_create(parent_ino, &name, || InodeKind::Owner {
                                     login: name.clone(),
                                 });
+                        DirChild { ino, kind, name }
+                    })
+                    .collect();
+                if let Some(ref gp) = self.gists_path {
+                    let name = gp.clone();
+                    let (ino, kind) = self
+                        .inodes
+                        .lookup_or_create(parent_ino, &name, || InodeKind::GistsRoot);
+                    children.push(DirChild { ino, kind, name });
+                }
+                Ok(children)
+            }
+            InodeKind::GistsRoot => {
+                let gists = self.list_gists()?;
+                Ok(gists
+                    .iter()
+                    .map(|g| {
+                        let name = g.id.clone();
+                        let gist_id = g.id.clone();
+                        let mtime = parse_github_time(&g.updated_at);
+                        let crtime = parse_github_time(&g.created_at);
+                        let (ino, kind) =
+                            self.inodes
+                                .lookup_or_create(parent_ino, &name, || InodeKind::Gist {
+                                    gist_id,
+                                    mtime,
+                                    crtime,
+                                });
+                        DirChild { ino, kind, name }
+                    })
+                    .collect())
+            }
+            InodeKind::Gist { gist_id, .. } => {
+                let gists = self.list_gists()?;
+                let Some(gist) = gists.get(gist_id) else {
+                    return Ok(Vec::new());
+                };
+                let mtime = parse_github_time(&gist.updated_at);
+                let crtime = parse_github_time(&gist.created_at);
+                // Collect files in a stable order (sorted by filename) so
+                // `ls` is deterministic across repeated readdirs.
+                let mut files: Vec<_> = gist.files.values().collect();
+                files.sort_by(|a, b| a.filename.cmp(&b.filename));
+                Ok(files
+                    .into_iter()
+                    .map(|f| {
+                        let name = f.filename.clone();
+                        let gist_id = gist_id.clone();
+                        let filename = f.filename.clone();
+                        let size = f.size;
+                        let raw_url = f.raw_url.clone();
+                        let (ino, kind) = self.inodes.lookup_or_create(parent_ino, &name, || {
+                            InodeKind::GistFile {
+                                gist_id,
+                                filename,
+                                size,
+                                raw_url,
+                                mtime,
+                                crtime,
+                            }
+                        });
                         DirChild { ino, kind, name }
                     })
                     .collect())
@@ -1829,6 +2072,71 @@ impl RepoRefreshHandle {
     }
 }
 
+/// Shared state needed to re-fetch the gist list and swap the live
+/// in-memory snapshot. Cheap to clone (all `Arc`s).
+#[derive(Clone)]
+pub struct GistRefreshHandle {
+    client: Arc<GithubClient>,
+    meta: Arc<MetaCache>,
+    gist_cache: Arc<RwLock<Option<Arc<GistSnapshot>>>>,
+    gists_visibility: GistVisibility,
+}
+
+impl GistRefreshHandle {
+    /// Re-fetch from GitHub (ETag-conditional) and replace the in-memory
+    /// snapshot. Returns the new snapshot size.
+    pub async fn refresh_now(&self) -> Result<usize, GhfsError> {
+        let etag = self.meta.get_etag(USER_GISTS_ETAG_KEY).ok().flatten();
+        let result = self.client.list_gists(etag.as_deref()).await?;
+        let gists = match result {
+            Conditional::Modified { etag, body } => {
+                if let Some(ref e) = etag {
+                    let _ = self.meta.put_etag(USER_GISTS_ETAG_KEY, e);
+                }
+                let _ = self.meta.put_gists(&body);
+                body
+            }
+            Conditional::NotModified => self.meta.get_gists()?,
+        };
+        let filtered: Vec<Gist> = gists
+            .into_iter()
+            .filter(|g| self.gists_visibility.allows(g.public))
+            .collect();
+        let snap = Arc::new(GistSnapshot::new(filtered));
+        let len = snap.len();
+        *self.gist_cache.write().expect("Ghfs.gist_cache poisoned") = Some(snap);
+        Ok(len)
+    }
+
+    /// Like `refresh_now` but skips the ETag, forcing a 200 from GitHub.
+    /// Used by `ghfs refresh` which always wants the latest data.
+    pub async fn refresh_unconditional(&self) -> Result<usize, GhfsError> {
+        let result = self.client.list_gists(None).await?;
+        let gists = match result {
+            Conditional::Modified { etag, body } => {
+                if let Some(ref e) = etag {
+                    let _ = self.meta.put_etag(USER_GISTS_ETAG_KEY, e);
+                }
+                let _ = self.meta.put_gists(&body);
+                body
+            }
+            Conditional::NotModified => {
+                return Err(GhfsError::Logic(
+                    "github returned 304 to an unconditional gist request".into(),
+                ));
+            }
+        };
+        let filtered: Vec<Gist> = gists
+            .into_iter()
+            .filter(|g| self.gists_visibility.allows(g.public))
+            .collect();
+        let snap = Arc::new(GistSnapshot::new(filtered));
+        let len = snap.len();
+        *self.gist_cache.write().expect("Ghfs.gist_cache poisoned") = Some(snap);
+        Ok(len)
+    }
+}
+
 struct RepoSnapshot {
     repos: Vec<Repo>,
     /// Two-level index keyed by `&str` so neither `get` nor `has_owner`
@@ -1957,6 +2265,87 @@ fn is_local_git_metadata_probe(name: &str) -> bool {
     name == ".git"
 }
 
+/// Parse a GitHub RFC 3339 UTC timestamp (e.g. `"2023-01-15T10:30:00Z"`) to
+/// `SystemTime`. Returns `UNIX_EPOCH` on any parse failure so callers always
+/// get a valid timestamp even when the API omits the field.
+fn parse_github_time(s: &str) -> SystemTime {
+    fn inner(s: &str) -> Option<SystemTime> {
+        let s = s.strip_suffix('Z')?;
+        let (date, time_str) = s.split_once('T')?;
+        let mut dp = date.splitn(3, '-');
+        let year: u32 = dp.next()?.parse().ok()?;
+        let month: u32 = dp.next()?.parse().ok()?;
+        let day: u32 = dp.next()?.parse().ok()?;
+        let mut tp = time_str.splitn(3, ':');
+        let hour: u64 = tp.next()?.parse().ok()?;
+        let min: u64 = tp.next()?.parse().ok()?;
+        let sec: u64 = tp.next()?.parse().ok()?;
+
+        if month == 0 || month > 12 || day == 0 || day > 31 || year < 1970 {
+            return None;
+        }
+        const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let is_leap =
+            |y: u32| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+        let mut days: u64 = 0;
+        for y in 1970..year {
+            days += if is_leap(y) { 366 } else { 365 };
+        }
+        for m in 1..month {
+            let d = MONTH_DAYS[(m - 1) as usize];
+            days += if m == 2 && is_leap(year) { 29 } else { d } as u64;
+        }
+        days += (day - 1) as u64;
+        Some(
+            SystemTime::UNIX_EPOCH
+                + Duration::from_secs(days * 86400 + hour * 3600 + min * 60 + sec),
+        )
+    }
+    inner(s).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Derive a BlobStore key for a gist file. The key is filesystem-safe: the
+/// gist ID is already alphanumeric, and the filename is hex-encoded so it
+/// never contains special characters or path separators.
+///
+/// All gist blobs share the "gi" shard prefix in the blob store directory
+/// layout (`<blobs>/gi/<key>`). This is fine — the sharding is just to keep
+/// any single directory below a few thousand entries, and the gist file count
+/// is expected to be much smaller than the repo-blob count.
+fn gist_blob_key(gist_id: &str, filename: &str) -> String {
+    let filename_hex: String = filename.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("gi{gist_id}{filename_hex}")
+}
+
+/// Immutable snapshot of the user's gist list for one mount session.
+/// Indexed by gist ID for O(1) single-gist lookups.
+struct GistSnapshot {
+    gists: Vec<Gist>,
+    by_id: HashMap<String, usize>,
+}
+
+impl GistSnapshot {
+    fn new(gists: Vec<Gist>) -> Self {
+        let mut by_id = HashMap::with_capacity(gists.len());
+        for (i, g) in gists.iter().enumerate() {
+            by_id.insert(g.id.clone(), i);
+        }
+        Self { gists, by_id }
+    }
+
+    fn get(&self, id: &str) -> Option<&Gist> {
+        self.by_id.get(id).and_then(|&i| self.gists.get(i))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Gist> {
+        self.gists.iter()
+    }
+
+    fn len(&self) -> usize {
+        self.gists.len()
+    }
+}
+
 /// Pick the kernel entry-cache TTL based on inode kind alone. Repo
 /// entries get `REPO_ENTRY_TTL` so an out-of-band clone (e.g. `ghfs
 /// promote` from another process) is picked up promptly — the inode
@@ -1985,6 +2374,11 @@ fn path_for_kind(kind: &InodeKind) -> String {
         | InodeKind::Submodule { repo, path, .. } => {
             format!("/{}/{}/{}", repo.owner, repo.name, path)
         }
+        InodeKind::GistsRoot => "/gists".to_string(),
+        InodeKind::Gist { gist_id, .. } => format!("/gists/{gist_id}"),
+        InodeKind::GistFile {
+            gist_id, filename, ..
+        } => format!("/gists/{gist_id}/{filename}"),
     }
 }
 
@@ -1997,6 +2391,9 @@ fn kind_name(kind: &InodeKind) -> &'static str {
         InodeKind::File { .. } => "file",
         InodeKind::Symlink { .. } => "symlink",
         InodeKind::Submodule { .. } => "submodule",
+        InodeKind::GistsRoot => "gists-root",
+        InodeKind::Gist { .. } => "gist",
+        InodeKind::GistFile { .. } => "gist-file",
     }
 }
 
@@ -2182,6 +2579,8 @@ impl Filesystem for Ghfs {
                 | InodeKind::Repo { .. }
                 | InodeKind::Dir { .. }
                 | InodeKind::Submodule { .. }
+                | InodeKind::GistsRoot
+                | InodeKind::Gist { .. }
         ) {
             reply.opened(0, 0);
         } else {
@@ -2213,6 +2612,8 @@ impl Filesystem for Ghfs {
                 | InodeKind::Repo { .. }
                 | InodeKind::Dir { .. }
                 | InodeKind::Submodule { .. }
+                | InodeKind::GistsRoot
+                | InodeKind::Gist { .. }
         ) {
             reply.error(libc::ENOTDIR);
             return;
@@ -2284,6 +2685,8 @@ impl Filesystem for Ghfs {
                 | InodeKind::Repo { .. }
                 | InodeKind::Dir { .. }
                 | InodeKind::Submodule { .. }
+                | InodeKind::GistsRoot
+                | InodeKind::Gist { .. }
         ) {
             reply.error(libc::ENOTDIR);
             return;
@@ -2336,6 +2739,39 @@ impl Filesystem for Ghfs {
             kind = kind_name(&kind),
             "reading file"
         );
+
+        // Handle GistFile open before the repo-file path.
+        if let InodeKind::GistFile {
+            gist_id,
+            filename,
+            raw_url,
+            ..
+        } = &*kind
+        {
+            if (flags & libc::O_ACCMODE) != libc::O_RDONLY {
+                reply.error(libc::EROFS);
+                return;
+            }
+            let blob_key = gist_blob_key(gist_id, filename);
+            if let Err(e) = self.ensure_gist_file(gist_id, filename, raw_url, &blob_key) {
+                let errno = e.to_errno();
+                error!(ino, error = %e, errno, "open: ensure_gist_file failed");
+                reply.error(errno);
+                return;
+            }
+            let path = self.blobs.path_for(&blob_key);
+            match std::fs::File::open(&path) {
+                Ok(file) => {
+                    let fh = self.open_files.insert(file);
+                    reply.opened(fh, 0);
+                }
+                Err(e) => {
+                    error!(?e, path = %path.display(), "failed to open gist blob file");
+                    reply.error(libc::EIO);
+                }
+            }
+            return;
+        }
 
         let (repo, branch, blob_sha) = match &*kind {
             InodeKind::File {
@@ -3325,6 +3761,8 @@ mod passthrough_tests {
             CloneTrigger::Never,
             None,
             default_remote_base(),
+            Some("gists".to_string()),
+            GistVisibility::All,
         );
         (fs, runtime)
     }

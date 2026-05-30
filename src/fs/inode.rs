@@ -73,6 +73,30 @@ pub enum InodeKind {
         branch: String,
         path: String,
     },
+    /// The gists collection directory. Lives at `<mount>/<gists_path>` and
+    /// lists the authenticated user's gists as sub-directories.
+    GistsRoot,
+    /// A single GitHub gist, presented as a directory whose children are the
+    /// gist's files. `mtime` / `crtime` come from the gist's `updated_at` /
+    /// `created_at` API fields so `ls -la` shows real timestamps.
+    Gist {
+        gist_id: String,
+        mtime: std::time::SystemTime,
+        crtime: std::time::SystemTime,
+    },
+    /// A single file within a gist. `raw_url` is the GitHub-provided URL for
+    /// fetching the raw content; used when the API response had
+    /// `truncated = true` (large file) or when the session cache has expired.
+    /// `mtime` / `crtime` are inherited from the parent gist (the API doesn't
+    /// expose per-file timestamps).
+    GistFile {
+        gist_id: String,
+        filename: String,
+        size: u64,
+        raw_url: String,
+        mtime: std::time::SystemTime,
+        crtime: std::time::SystemTime,
+    },
 }
 
 /// Per-session inode allocator. Maps (parent_ino, name) -> stable ino so

@@ -93,6 +93,8 @@ fn env_only_config() -> config::Config {
         include_forks: false,
         visibility: config::Visibility::default(),
         clone: config::CloneConfig::default(),
+        gists_path: Some("gists".to_string()),
+        gists_visibility: config::GistVisibility::default(),
         config_file_present: false,
     }
 }

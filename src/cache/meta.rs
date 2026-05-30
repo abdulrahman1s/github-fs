@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::CacheError;
-use crate::github::{Owner, Repo, Tree};
+use crate::github::{Gist, GistFile, Owner, Repo, Tree};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
@@ -52,6 +52,21 @@ impl MetaCache {
         // always re-fetch from GitHub). On :memory: this is a silent no-op.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
+        // Add timestamp columns to `gists` if they were absent (databases
+        // created before this schema version). SQLite errors when the column
+        // already exists; we ignore that specific case so re-opens remain
+        // idempotent. `DEFAULT ''` keeps existing rows valid.
+        for col in [
+            "created_at TEXT NOT NULL DEFAULT ''",
+            "updated_at TEXT NOT NULL DEFAULT ''",
+        ] {
+            let sql = format!("ALTER TABLE gists ADD COLUMN {col}");
+            match conn.execute_batch(&sql) {
+                Ok(_) => {}
+                Err(e) if e.to_string().contains("duplicate column") => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
 
@@ -264,6 +279,77 @@ impl MetaCache {
             params![repo_id as i64],
         )?;
         Ok(())
+    }
+
+    // --- Gists ---
+
+    /// Atomically replace the entire gist list. Each gist's files map is
+    /// serialised to JSON and stored inline so attrs and small-file content
+    /// are available without a second GitHub round-trip.
+    pub fn put_gists(&self, gists: &[Gist]) -> Result<(), CacheError> {
+        let mut conn = self.conn.lock().expect("MetaCache mutex poisoned");
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM gists", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO gists (id, description, public, files_json, created_at, updated_at, fetched_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let now = unix_now();
+            for g in gists {
+                let files_json = serde_json::to_string(&g.files)?;
+                stmt.execute(params![
+                    g.id,
+                    g.description,
+                    g.public as i64,
+                    files_json,
+                    g.created_at,
+                    g.updated_at,
+                    now,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_gists(&self) -> Result<Vec<Gist>, CacheError> {
+        let conn = self.conn.lock().expect("MetaCache mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, description, public, files_json, created_at, updated_at \
+             FROM gists ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let description: Option<String> = row.get(1)?;
+            let public: i64 = row.get(2)?;
+            let files_json: String = row.get(3)?;
+            let created_at: String = row.get(4)?;
+            let updated_at: String = row.get(5)?;
+            Ok((
+                id,
+                description,
+                public != 0,
+                files_json,
+                created_at,
+                updated_at,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, description, public, files_json, created_at, updated_at) = row?;
+            let files: std::collections::HashMap<String, GistFile> =
+                serde_json::from_str(&files_json)?;
+            out.push(Gist {
+                id,
+                description,
+                public,
+                files,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
     }
 }
 
