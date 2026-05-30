@@ -11,7 +11,10 @@ pub fn run(cfg: Config, cache_dir_override: Option<PathBuf>) -> Result<()> {
     let clone_root = cache_dir.join("clones");
 
     if !clone_root.exists() {
-        println!("no local clones (clone store not yet created at {})", clone_root.display());
+        println!(
+            "no local clones (clone store not yet created at {})",
+            clone_root.display()
+        );
         return Ok(());
     }
 
@@ -94,7 +97,12 @@ fn collect_clones(clone_root: &Path) -> std::io::Result<Vec<CloneEntry>> {
             let branch = read_head_branch(&path.join(".git").join("HEAD"))
                 .unwrap_or_else(|| "(detached)".to_owned());
             let size = dir_size(&path).unwrap_or(0);
-            out.push(CloneEntry { owner: owner.clone(), repo, branch, size });
+            out.push(CloneEntry {
+                owner: owner.clone(),
+                repo,
+                branch,
+                size,
+            });
         }
     }
     Ok(out)
@@ -149,11 +157,7 @@ mod tests {
         let repo_dir = clone_root.join(owner).join(repo);
         let git_dir = repo_dir.join(".git");
         fs::create_dir_all(&git_dir).unwrap();
-        fs::write(
-            git_dir.join("HEAD"),
-            format!("ref: refs/heads/{branch}\n"),
-        )
-        .unwrap();
+        fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
         fs::write(repo_dir.join("file.txt"), b"hello").unwrap();
     }
 
