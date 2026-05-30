@@ -1,5 +1,7 @@
 pub mod branch;
+pub mod config;
 pub mod info;
+pub mod list;
 pub mod mount;
 pub mod promote;
 pub mod refresh;
@@ -117,6 +119,17 @@ pub enum Command {
         #[arg(long)]
         cache_dir: Option<PathBuf>,
     },
+
+    /// List all locally cloned repos in the clone store, showing the
+    /// checked-out branch and disk footprint of each.
+    List {
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
+
+    /// Print the resolved configuration: effective values after merging the
+    /// config file, environment variables, and built-in defaults.
+    Config,
 
     /// Remove a locally cloned (materialized) repo from the clone store,
     /// freeing disk space. Database metadata (branch overrides, cached repo

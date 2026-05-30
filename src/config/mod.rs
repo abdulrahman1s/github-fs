@@ -300,6 +300,12 @@ impl Config {
         let env: HashMap<String, String> = std::env::vars().collect();
         Ok(resolve(file, &env, present))
     }
+
+    /// The default config file path (`~/.config/ghfs/config.toml` on Linux).
+    /// Returns `None` when XDG base directories cannot be determined.
+    pub fn file_path() -> Option<PathBuf> {
+        default_config_path()
+    }
 }
 
 fn load_file(path: &Path) -> Result<ConfigFile, ConfigError> {

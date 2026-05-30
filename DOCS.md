@@ -233,6 +233,60 @@ ghfs whoami
 
 ## Subcommands
 
+### `ghfs list`
+
+List all locally cloned repos in the clone store. Shows the repo name,
+currently checked-out branch, and disk footprint of each clone, sorted
+alphabetically by owner then repo.
+
+```text
+REPO                 BRANCH       SIZE
+--------------------------------------
+acme/api             feature/x    45.2 MiB
+acme/widgets         main        123.4 MiB
+
+2 clones, 168.6 MiB total
+```
+
+The checked-out branch is read directly from `.git/HEAD` without a
+`git` subprocess — fast and offline-capable. A detached HEAD is shown
+as `(detached)`. Only directories that contain a valid `.git/HEAD`
+sentinel (the same check `CloneStore::has_clone` performs) are listed;
+partial or interrupted clones are silently skipped.
+
+Flags:
+
+```text
+--cache-dir DIR    Override the cache directory for this invocation.
+```
+
+### `ghfs config`
+
+Print the resolved configuration: effective values after merging the
+config file, environment variables, and built-in defaults. Shows which
+source each token came from (`GHFS_TOKEN`, `GITHUB_TOKEN`, or config
+file) without exposing the token value.
+
+```text
+config file:    /home/user/.config/ghfs/config.toml (found)
+token:          set (GHFS_TOKEN env var)
+cache dir:      /home/user/.cache/ghfs
+mount path:     (not set)
+log level:      (not set, default: ghfs=info,warn)
+cache TTL:      300s
+auto-refresh:   300s
+owners:         self-only
+include forks:  false
+visibility:     all
+clone trigger:  never
+clone depth:    full history
+clone protocol: https
+```
+
+Useful for debugging mismatches between what the config file says and
+what ghfs actually uses. No flags; always reads from the process
+environment and the default config path.
+
 ### `ghfs whoami`
 
 Hits `GET /user` and prints the authenticated login on stdout. Errors go

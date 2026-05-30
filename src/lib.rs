@@ -70,6 +70,8 @@ pub fn run(args: Args) -> Result<()> {
         } => rt.block_on(cli::branch::run(
             args.token, cfg, path, branch, default, cache_dir,
         )),
+        Command::List { cache_dir } => cli::list::run(cfg, cache_dir),
+        Command::Config => cli::config::run(cfg),
         Command::Rm { path, cache_dir } => cli::rm::run(cfg, path, cache_dir),
         Command::Completions { .. } => unreachable!("handled before runtime setup"),
     }

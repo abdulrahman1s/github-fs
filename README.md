@@ -177,6 +177,8 @@ Token scopes: `repo` for private repos, none for public ones.
 | `ghfs status` | List active ghfs mounts (scans `/proc/mounts`). |
 | `ghfs refresh` | Re-fetch the cached repo list and show added/removed repos. |
 | `ghfs info <path>` | Print repo metadata (URL, description, visibility, fork flag, default/effective branch) for the repo at `<path>` inside an active mount. |
+| `ghfs list` | List all locally cloned repos with their checked-out branch and disk size. |
+| `ghfs config` | Print the resolved configuration (effective values after merging config file, env vars, and defaults). Shows token source without revealing the value. |
 | `ghfs promote <path> [--branch B]` | Manually clone a repo into a local working copy (`origin` configured, every branch fetched, `--branch` initially checked out). Works regardless of `[clone] trigger`. `<path>` is a path inside an active mount, e.g. `~/ghfs/<owner>/<repo>`. |
 | `ghfs rm <owner>/<repo>` | Remove a locally cloned repo from the clone store, freeing disk space. Also accepts a FUSE mount path. DB metadata (branch overrides, cache) is preserved. Idempotent. |
 | `ghfs branch <path> <B>` | Set which branch the mount surfaces under `<mount>/<owner>/<repo>/`. `<path>` is a path inside an active mount. Persistent; applies on next mount. Pass `--default` to clear. |
