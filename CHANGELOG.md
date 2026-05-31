@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0](https://github.com/abdulrahman1s/github-fs/compare/v0.6.0...v0.7.0) (2026-05-30)
+
+
+### Features
+
+* **cli:** add `ghfs config` to print resolved configuration ([a678b2f](https://github.com/abdulrahman1s/github-fs/commit/a678b2f2313d0e3ea42aff9e6dbf14e1b7d17876))
+* **cli:** add `ghfs list` to show local clones ([db00e3c](https://github.com/abdulrahman1s/github-fs/commit/db00e3c94ee3e0aabe13a0955db54be8a1ccb96c))
+* **cli:** add `ghfs rm` to remove local clones ([3d3e2e7](https://github.com/abdulrahman1s/github-fs/commit/3d3e2e746303ef80e4e39827ba9e0455b050d4e2))
+* **fs:** add gist support ([9d895f8](https://github.com/abdulrahman1s/github-fs/commit/9d895f814a074aadbaf550f2af658e3ef8c0feb0))
+
 ## [0.6.0](https://github.com/abdulrahman1s/github-fs/compare/v0.5.1...v0.6.0) (2026-05-29)
 
 
