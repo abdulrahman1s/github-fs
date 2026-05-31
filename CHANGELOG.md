@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/abdulrahman1s/github-fs/compare/v0.7.0...v0.8.0) (2026-05-31)
+
+
+### Features
+
+* **fs:** surface repo activity timestamps on repo directories ([c601c2f](https://github.com/abdulrahman1s/github-fs/commit/c601c2fd1e05bdb77844c37cfa628da09c867f6b))
+
 ## [0.7.0](https://github.com/abdulrahman1s/github-fs/compare/v0.6.0...v0.7.0) (2026-05-30)
 
 
