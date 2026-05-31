@@ -36,7 +36,19 @@ pub enum InodeKind {
     /// materialized. The inode itself is unchanged across that transition —
     /// the FS routes ops dynamically per call, so a cwd inside the repo
     /// dir survives `ghfs promote`.
-    Repo { repo: RepoRef, branch: String },
+    ///
+    /// `mtime` / `crtime` carry the repo's last-activity (`pushed_at`,
+    /// falling back to `updated_at`) and creation (`created_at`) times from
+    /// the repo-list response so `ls -la <mount>/<owner>` shows meaningful
+    /// dates per repo. Like `branch`, they are fixed at allocation time —
+    /// once a worktree is materialized the passthrough path reports real
+    /// on-disk times instead, so these only drive the *virtual* view.
+    Repo {
+        repo: RepoRef,
+        branch: String,
+        mtime: std::time::SystemTime,
+        crtime: std::time::SystemTime,
+    },
     /// A directory inside a repo. `repo_tree_sha` is the repo's *root*
     /// recursive tree SHA for the virtual case; ignored when the parent
     /// repo has a materialized worktree (passthrough reads disk directly).
@@ -276,6 +288,15 @@ mod tests {
         }
     }
 
+    fn repo_kind() -> InodeKind {
+        InodeKind::Repo {
+            repo: rref(),
+            branch: "main".into(),
+            mtime: std::time::SystemTime::UNIX_EPOCH,
+            crtime: std::time::SystemTime::UNIX_EPOCH,
+        }
+    }
+
     #[test]
     fn root_is_preallocated() {
         let t = InodeTable::new();
@@ -287,14 +308,8 @@ mod tests {
     #[test]
     fn lookup_or_create_allocates_monotonically() {
         let t = InodeTable::new();
-        let (a, _) = t.lookup_or_create(FUSE_ROOT_INO, "a", || InodeKind::Repo {
-            repo: rref(),
-            branch: "main".into(),
-        });
-        let (b, _) = t.lookup_or_create(FUSE_ROOT_INO, "b", || InodeKind::Repo {
-            repo: rref(),
-            branch: "main".into(),
-        });
+        let (a, _) = t.lookup_or_create(FUSE_ROOT_INO, "a", repo_kind);
+        let (b, _) = t.lookup_or_create(FUSE_ROOT_INO, "b", repo_kind);
         assert!(a >= 2);
         assert_eq!(b, a + 1);
     }
@@ -302,10 +317,7 @@ mod tests {
     #[test]
     fn lookup_or_create_is_idempotent_per_parent_name() {
         let t = InodeTable::new();
-        let (ino1, _) = t.lookup_or_create(FUSE_ROOT_INO, "repo", || InodeKind::Repo {
-            repo: rref(),
-            branch: "main".into(),
-        });
+        let (ino1, _) = t.lookup_or_create(FUSE_ROOT_INO, "repo", repo_kind);
         // Calling again with the same (parent, name) returns the same ino;
         // crucially, `make` is NOT consulted again (its result is discarded).
         let (ino2, _) = t.lookup_or_create(FUSE_ROOT_INO, "repo", || {
@@ -317,14 +329,8 @@ mod tests {
     #[test]
     fn same_name_under_different_parents_gets_different_inos() {
         let t = InodeTable::new();
-        let (a, _) = t.lookup_or_create(FUSE_ROOT_INO, "child", || InodeKind::Repo {
-            repo: rref(),
-            branch: "main".into(),
-        });
-        let (b, _) = t.lookup_or_create(99, "child", || InodeKind::Repo {
-            repo: rref(),
-            branch: "main".into(),
-        });
+        let (a, _) = t.lookup_or_create(FUSE_ROOT_INO, "child", repo_kind);
+        let (b, _) = t.lookup_or_create(99, "child", repo_kind);
         assert_ne!(a, b);
     }
 

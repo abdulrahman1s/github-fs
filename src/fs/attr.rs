@@ -34,13 +34,15 @@ pub fn build_attr(ino: u64, kind: &InodeKind, now: SystemTime, uid: u32, gid: u3
     }
 }
 
-/// Returns `(mtime, crtime)` for an inode. Gist inodes carry real timestamps
-/// from the GitHub API; all other kinds fall back to `now` (mount time).
+/// Returns `(mtime, crtime)` for an inode. Repo dirs carry their
+/// last-activity / creation times, and gist inodes their `updated_at` /
+/// `created_at`, from the GitHub API; all other kinds fall back to `now`
+/// (mount time), since the tree API doesn't expose per-entry mtimes.
 fn stored_times(kind: &InodeKind, now: SystemTime) -> (SystemTime, SystemTime) {
     match kind {
-        InodeKind::Gist { mtime, crtime, .. } | InodeKind::GistFile { mtime, crtime, .. } => {
-            (*mtime, *crtime)
-        }
+        InodeKind::Repo { mtime, crtime, .. }
+        | InodeKind::Gist { mtime, crtime, .. }
+        | InodeKind::GistFile { mtime, crtime, .. } => (*mtime, *crtime),
         _ => (now, now),
     }
 }
@@ -204,6 +206,27 @@ mod tests {
         assert_eq!(a.kind, FileType::Symlink);
         assert_eq!(a.perm, 0o777);
         assert_eq!(a.size, 7);
+    }
+
+    #[test]
+    fn repo_dir_uses_stored_activity_times_not_now() {
+        // A Repo inode carries its last-activity / creation times; build_attr
+        // must surface those rather than the mount-time `now`.
+        let activity = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let created = UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        let kind = InodeKind::Repo {
+            repo: rref(),
+            branch: "main".into(),
+            mtime: activity,
+            crtime: created,
+        };
+        let now = UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
+        let a = build_attr(7, &kind, now, 1000, 1000);
+        assert_eq!(a.mtime, activity);
+        assert_eq!(a.ctime, activity);
+        assert_eq!(a.crtime, created);
+        // atime still tracks the mount-time `now`.
+        assert_eq!(a.atime, now);
     }
 
     #[test]

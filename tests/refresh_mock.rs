@@ -38,6 +38,9 @@ fn repo_struct(id: u64, name: &str) -> Repo {
         description: None,
         size: 1,
         fork: false,
+        created_at: None,
+        updated_at: None,
+        pushed_at: None,
     }
 }
 

@@ -262,7 +262,7 @@ impl Ghfs {
         loop {
             let kind = self.inodes.get(cur)?;
             match &*kind {
-                InodeKind::Repo { repo, branch } => {
+                InodeKind::Repo { repo, branch, .. } => {
                     if branch.is_empty() {
                         return None;
                     }
@@ -308,7 +308,7 @@ impl Ghfs {
         loop {
             let kind = self.inodes.get(cur)?;
             match &*kind {
-                InodeKind::Repo { repo, branch } => {
+                InodeKind::Repo { repo, branch, .. } => {
                     if branch.is_empty() {
                         return None;
                     }
@@ -1313,6 +1313,7 @@ impl Ghfs {
                 // so defer both the RepoRef construction and the sqlite
                 // `effective_branch_for` lookup into the inode-creation
                 // closure where they only fire on the first allocation.
+                let (mtime, crtime) = repo_times(repo);
                 let on_access = matches!(self.clone_trigger, CloneTrigger::OnAccess);
                 if on_access {
                     let rref = RepoRef {
@@ -1326,7 +1327,12 @@ impl Ghfs {
                         self.try_clone_repo(&rref, &branch);
                     }
                     return Ok(Some(self.inodes.lookup_or_create(parent_ino, name, || {
-                        InodeKind::Repo { repo: rref, branch }
+                        InodeKind::Repo {
+                            repo: rref,
+                            branch,
+                            mtime,
+                            crtime,
+                        }
                     })));
                 }
                 Ok(Some(self.inodes.lookup_or_create(parent_ino, name, || {
@@ -1337,10 +1343,12 @@ impl Ghfs {
                             name: repo.name.clone(),
                         },
                         branch: self.effective_branch_for(repo.id, repo.default_branch.as_deref()),
+                        mtime,
+                        crtime,
                     }
                 })))
             }
-            InodeKind::Repo { repo, branch } => {
+            InodeKind::Repo { repo, branch, .. } => {
                 // Empty branch sentinel: no default, no override — surface
                 // the repo as an empty dir instead of erroring. The user
                 // can `ghfs branch <repo> <branch>` and remount to fix.
@@ -1522,22 +1530,25 @@ impl Ghfs {
                         // sqlite lookup are both deferred to the closure: a
                         // 500-repo `ls` over a warm session pays zero clones
                         // and zero sqlite queries on the hit path.
-                        let (ino, kind) =
-                            self.inodes
-                                .lookup_or_create(parent_ino, &name, || InodeKind::Repo {
-                                    repo: RepoRef {
-                                        repo_id: r.id,
-                                        owner: r.owner.login.clone(),
-                                        name: r.name.clone(),
-                                    },
-                                    branch: self
-                                        .effective_branch_for(r.id, r.default_branch.as_deref()),
-                                });
+                        let (ino, kind) = self.inodes.lookup_or_create(parent_ino, &name, || {
+                            let (mtime, crtime) = repo_times(r);
+                            InodeKind::Repo {
+                                repo: RepoRef {
+                                    repo_id: r.id,
+                                    owner: r.owner.login.clone(),
+                                    name: r.name.clone(),
+                                },
+                                branch: self
+                                    .effective_branch_for(r.id, r.default_branch.as_deref()),
+                                mtime,
+                                crtime,
+                            }
+                        });
                         DirChild { ino, kind, name }
                     })
                     .collect())
             }
-            InodeKind::Repo { repo, branch } => {
+            InodeKind::Repo { repo, branch, .. } => {
                 if branch.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -2302,6 +2313,25 @@ fn parse_github_time(s: &str) -> SystemTime {
         )
     }
     inner(s).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Compute the `(mtime, crtime)` a repo directory should report in virtual
+/// mode. `crtime` is the repo's creation time; `mtime` is its last activity —
+/// `pushed_at` (most recent push to any branch) when available, falling back
+/// to `updated_at` (last metadata change) and finally `created_at`. Each
+/// field defaults to `UNIX_EPOCH` when absent or unparseable, mirroring
+/// [`parse_github_time`]. Materialized repos bypass this entirely and report
+/// real on-disk times via the passthrough path.
+fn repo_times(repo: &Repo) -> (SystemTime, SystemTime) {
+    let crtime = parse_github_time(repo.created_at.as_deref().unwrap_or(""));
+    let last_activity = repo
+        .pushed_at
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(repo.updated_at.as_deref().filter(|s| !s.is_empty()))
+        .or(repo.created_at.as_deref());
+    let mtime = parse_github_time(last_activity.unwrap_or(""));
+    (mtime, crtime)
 }
 
 /// Derive a BlobStore key for a gist file. The key is filesystem-safe: the
@@ -3547,8 +3577,10 @@ impl Filesystem for Ghfs {
 mod tests {
     use super::{
         RepoSnapshot, TreeIndex, direct_children, is_local_git_metadata_probe, parent_path,
+        parse_github_time, repo_times,
     };
     use crate::github::{Owner, Repo, Tree, TreeEntry, TreeEntryKind};
+    use std::time::SystemTime;
 
     fn repo(id: u64, name: &str) -> Repo {
         Repo {
@@ -3564,6 +3596,9 @@ mod tests {
             description: None,
             size: 0,
             fork: false,
+            created_at: None,
+            updated_at: None,
+            pushed_at: None,
         }
     }
 
@@ -3718,6 +3753,51 @@ mod tests {
         assert!(direct_children(&t, "").is_empty());
         assert!(direct_children(&t, "anywhere").is_empty());
     }
+
+    #[test]
+    fn repo_times_prefers_pushed_at_for_mtime_and_created_at_for_crtime() {
+        let r = Repo {
+            created_at: Some("2020-01-01T00:00:00Z".into()),
+            updated_at: Some("2021-01-01T00:00:00Z".into()),
+            pushed_at: Some("2022-01-01T00:00:00Z".into()),
+            ..repo(1, "widgets")
+        };
+        let (mtime, crtime) = repo_times(&r);
+        assert_eq!(mtime, parse_github_time("2022-01-01T00:00:00Z"));
+        assert_eq!(crtime, parse_github_time("2020-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn repo_times_falls_back_to_updated_at_then_created_at_for_mtime() {
+        // Never-pushed repo: pushed_at is null → mtime falls back to
+        // updated_at.
+        let r = Repo {
+            created_at: Some("2020-01-01T00:00:00Z".into()),
+            updated_at: Some("2021-06-01T00:00:00Z".into()),
+            pushed_at: None,
+            ..repo(1, "widgets")
+        };
+        let (mtime, _) = repo_times(&r);
+        assert_eq!(mtime, parse_github_time("2021-06-01T00:00:00Z"));
+
+        // Brand-new empty repo: only created_at is known.
+        let r2 = Repo {
+            created_at: Some("2020-01-01T00:00:00Z".into()),
+            updated_at: None,
+            pushed_at: None,
+            ..repo(2, "fresh")
+        };
+        let (mtime2, crtime2) = repo_times(&r2);
+        assert_eq!(mtime2, parse_github_time("2020-01-01T00:00:00Z"));
+        assert_eq!(crtime2, parse_github_time("2020-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn repo_times_defaults_to_epoch_when_all_timestamps_absent() {
+        let (mtime, crtime) = repo_times(&repo(1, "widgets"));
+        assert_eq!(mtime, SystemTime::UNIX_EPOCH);
+        assert_eq!(crtime, SystemTime::UNIX_EPOCH);
+    }
 }
 
 #[cfg(test)]
@@ -3826,6 +3906,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         assert!(matches!(*kind_before, InodeKind::Repo { .. }));
 
@@ -3861,6 +3943,8 @@ mod passthrough_tests {
             .lookup_or_create(100, "widgets", || InodeKind::Repo {
                 repo: repo.clone(),
                 branch: "main".into(),
+                mtime: SystemTime::UNIX_EPOCH,
+                crtime: SystemTime::UNIX_EPOCH,
             });
 
         let (file_ino, file_kind) = fs
@@ -3942,6 +4026,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         let (disk, ctx_repo, ctx_branch, ctx_rel) = fs.passthrough_ctx(repo_ino).expect("repo");
         assert_eq!(disk, wt);
@@ -3968,6 +4054,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "other", || InodeKind::Repo {
                     repo: other_repo,
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         assert!(fs.passthrough_ctx(no_wt_ino).is_none());
 
@@ -3983,6 +4071,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "no-default", || InodeKind::Repo {
                     repo: empty_branch_repo,
                     branch: String::new(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         assert!(fs.passthrough_ctx(empty_ino).is_none());
     }
@@ -4004,6 +4094,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
 
         let metadata1 = std::fs::symlink_metadata(wt.join("foo.txt")).unwrap();
@@ -4046,6 +4138,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
 
         // Stage the on-disk side of "symlink .0_link → /target".
@@ -4090,6 +4184,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
 
         // Stage `s-working/` with a child blob.
@@ -4148,6 +4244,8 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
 
         let src_meta = std::fs::symlink_metadata(wt.join("original")).unwrap();
@@ -4222,12 +4320,16 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
                     repo: repo_a.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         let (repo_b_ino, _) =
             fs.inodes
                 .lookup_or_create(FUSE_ROOT_INO, "thing", || InodeKind::Repo {
                     repo: repo_b.clone(),
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         let src_meta = std::fs::symlink_metadata(wt_a.join("file")).unwrap();
         let (src_ino, _) =
@@ -4260,7 +4362,32 @@ mod passthrough_tests {
                 .lookup_or_create(FUSE_ROOT_INO, "norepo", || InodeKind::Repo {
                     repo: virtual_repo,
                     branch: "main".into(),
+                    mtime: SystemTime::UNIX_EPOCH,
+                    crtime: SystemTime::UNIX_EPOCH,
                 });
         assert!(fs.passthrough_ctx(virtual_ino).is_none());
+    }
+
+    #[test]
+    fn repo_inode_attr_surfaces_repo_activity_times() {
+        // End-to-end: a virtual (un-materialized) Repo inode reports its
+        // last-activity time as mtime and creation time as crtime, rather
+        // than the mount-time `now`.
+        let temp = tempfile::tempdir().unwrap();
+        let (fs, _rt) = build_fs(temp.path());
+        let pushed = parse_github_time("2022-03-04T05:06:07Z");
+        let created = parse_github_time("2019-08-09T10:11:12Z");
+        let (ino, kind) =
+            fs.inodes
+                .lookup_or_create(FUSE_ROOT_INO, "widgets", || InodeKind::Repo {
+                    repo: rref(),
+                    branch: "main".into(),
+                    mtime: pushed,
+                    crtime: created,
+                });
+        let (attr, _ttl) = fs.attr_and_ttl(ino, &kind);
+        assert_eq!(attr.mtime, pushed);
+        assert_eq!(attr.crtime, created);
+        assert_ne!(attr.mtime, fs.now, "repo dir must not use mount-time mtime");
     }
 }

@@ -645,7 +645,7 @@ repos) or the latest gist snapshot, modulo the ETag cache TTL.
 | Symlinks | Surfaced as real symlinks; `readlink` returns the blob body, or the real on-disk target under passthrough. |
 | Submodules | Show as empty directories — gitlinks are not followed. |
 | Large trees | GitHub truncates recursive trees over ~100k entries or ~7 MB. ghfs logs a warning; entries beyond the cap are omitted from the virtual view. Promote the repo (`ghfs promote`) to read it in full via libgit2. |
-| `stat` times | Virtual mode: all set to the process start time (GitHub's tree API doesn't expose per-entry mtimes). Passthrough mode: real disk times. |
+| `stat` times | Virtual mode: a **repo directory** reports its real GitHub timestamps — `mtime`/`ctime` from the last push (`pushed_at`, falling back to `updated_at` then `created_at`) and `crtime` from `created_at` — so `ls -la <mount>/<owner>` orders repos by activity. Files and sub-directories inside a virtual repo still use the process start time (the tree API doesn't expose per-entry mtimes). Passthrough mode (materialized repo): real on-disk times throughout, including the repo dir itself. |
 | Sizes | Virtual mode: blob size from the tree response. Passthrough mode: real disk size. |
 | Reads | First `open` triggers one `GET /repos/:o/:r/git/blobs/:sha` if the blob isn't cached, then all `read` calls `pread` against the local blob file. With a materialized clone, reads come straight from the on-disk working tree (passthrough) and skip the blob cache entirely. |
 | Writes | `EROFS` everywhere by default. Inside a materialized repo, the following ops are forwarded to `std::fs` against the working tree: `create`, `write`, `mkdir`, `unlink`, `rmdir`, `rename`, `setattr` (chmod / truncate / utimes), `symlink`, `link`, `fsync`. Cross-repo / cross-branch `rename` or `link` returns `EXDEV`. |
@@ -910,7 +910,7 @@ Per-subcommand flags are listed under [Subcommands](#subcommands).
 
 | Table | Purpose |
 | ----- | ------- |
-| `repos` | Owner/name/default-branch list for the authenticated user. |
+| `repos` | Owner/name/default-branch list for the authenticated user, plus each repo's `created_at` / `updated_at` / `pushed_at` activity timestamps (surfaced as the repo directory's `stat` times in virtual mode). |
 | `etags` | ETags for cacheable list endpoints (`user_repos_v1`, `user_gists_v1`). |
 | `branch_heads` | Per-branch HEAD commit SHA plus its ETag. |
 | `trees` | Recursive trees, keyed by their tree SHA. Immutable, written `INSERT OR IGNORE`. |

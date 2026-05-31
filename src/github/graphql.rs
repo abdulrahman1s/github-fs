@@ -95,6 +95,9 @@ struct WarmupRepoNode {
     is_fork: bool,
     disk_usage: Option<u64>,
     description: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    pushed_at: Option<String>,
     owner: WarmupOwner,
     default_branch_ref: Option<WarmupRef>,
     refs: WarmupRefConnection,
@@ -198,6 +201,9 @@ query Warmup($cursor: String) {{
         isFork
         diskUsage
         description
+        createdAt
+        updatedAt
+        pushedAt
         owner {{
           login
           ... on User {{ databaseId }}
@@ -328,6 +334,9 @@ impl GithubClient {
                     description: node.description,
                     size: node.disk_usage.unwrap_or(0),
                     fork: node.is_fork,
+                    created_at: node.created_at,
+                    updated_at: node.updated_at,
+                    pushed_at: node.pushed_at,
                 };
                 out.push(WarmupRepo {
                     repo,

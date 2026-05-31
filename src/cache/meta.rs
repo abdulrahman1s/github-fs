@@ -67,6 +67,17 @@ impl MetaCache {
                 Err(e) => return Err(e.into()),
             }
         }
+        // Same idempotent-migration dance for the repo activity timestamps,
+        // added after the original `repos` schema shipped. Nullable (no
+        // `DEFAULT`) since GitHub reports `null` for never-pushed repos.
+        for col in ["created_at TEXT", "updated_at TEXT", "pushed_at TEXT"] {
+            let sql = format!("ALTER TABLE repos ADD COLUMN {col}");
+            match conn.execute_batch(&sql) {
+                Ok(_) => {}
+                Err(e) if e.to_string().contains("duplicate column") => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
 
@@ -107,8 +118,8 @@ impl MetaCache {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO repos \
-                 (id, owner_login, owner_id, name, default_branch, description, private, fork, size_kb) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, owner_login, owner_id, name, default_branch, description, private, fork, size_kb, created_at, updated_at, pushed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for r in repos {
                 stmt.execute(params![
@@ -121,6 +132,9 @@ impl MetaCache {
                     r.private as i64,
                     r.fork as i64,
                     r.size as i64,
+                    r.created_at,
+                    r.updated_at,
+                    r.pushed_at,
                 ])?;
             }
         }
@@ -131,7 +145,7 @@ impl MetaCache {
     pub fn get_repos(&self) -> Result<Vec<Repo>, CacheError> {
         let conn = self.conn.lock().expect("MetaCache mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, owner_login, owner_id, name, default_branch, description, private, fork, size_kb \
+            "SELECT id, owner_login, owner_id, name, default_branch, description, private, fork, size_kb, created_at, updated_at, pushed_at \
              FROM repos ORDER BY owner_login, name",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -144,6 +158,9 @@ impl MetaCache {
             let private: i64 = row.get(6)?;
             let fork: i64 = row.get(7)?;
             let size_kb: i64 = row.get(8)?;
+            let created_at: Option<String> = row.get(9)?;
+            let updated_at: Option<String> = row.get(10)?;
+            let pushed_at: Option<String> = row.get(11)?;
             let full_name = format!("{owner_login}/{name}");
             Ok(Repo {
                 id: id as u64,
@@ -158,6 +175,9 @@ impl MetaCache {
                 private: private != 0,
                 fork: fork != 0,
                 size: size_kb as u64,
+                created_at,
+                updated_at,
+                pushed_at,
             })
         })?;
         let out: Result<Vec<Repo>, rusqlite::Error> = rows.collect();
@@ -379,6 +399,9 @@ mod tests {
             description: None,
             size: 0,
             fork: false,
+            created_at: None,
+            updated_at: None,
+            pushed_at: None,
         }
     }
 
@@ -443,6 +466,9 @@ mod tests {
             description: Some("a rocket".into()),
             size: 4096,
             fork: true,
+            created_at: Some("2020-01-02T03:04:05Z".into()),
+            updated_at: Some("2021-06-07T08:09:10Z".into()),
+            pushed_at: Some("2022-11-12T13:14:15Z".into()),
         };
         c.put_repos(std::slice::from_ref(&r)).unwrap();
         let got = c.get_repos().unwrap();
@@ -458,6 +484,9 @@ mod tests {
         assert_eq!(g.description.as_deref(), Some("a rocket"));
         assert_eq!(g.size, 4096);
         assert!(g.fork);
+        assert_eq!(g.created_at.as_deref(), Some("2020-01-02T03:04:05Z"));
+        assert_eq!(g.updated_at.as_deref(), Some("2021-06-07T08:09:10Z"));
+        assert_eq!(g.pushed_at.as_deref(), Some("2022-11-12T13:14:15Z"));
     }
 
     #[test]

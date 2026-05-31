@@ -443,6 +443,9 @@ mod tests {
             description: None,
             size: 1,
             fork: false,
+            created_at: None,
+            updated_at: None,
+            pushed_at: None,
         }
     }
 

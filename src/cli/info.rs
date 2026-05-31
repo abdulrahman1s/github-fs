@@ -204,6 +204,9 @@ mod tests {
             description: Some("a thing".into()),
             size: 0,
             fork: false,
+            created_at: None,
+            updated_at: None,
+            pushed_at: None,
         }
     }
 

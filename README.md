@@ -201,6 +201,10 @@ errno mapping, systemd auto-mount, caching internals, and development workflows.
 * **One branch per repo dir.** `~/ghfs/<owner>/<repo>/` is the repo's
   effective branch (override from `ghfs branch`, falling back to the
   GitHub default). Override changes take effect at the next mount.
+* **Repo dirs carry real timestamps.** A repo directory's `stat` times
+  reflect GitHub activity — `mtime` from the last push, `crtime` from
+  creation — so `ls -lat <mount>/<owner>` sorts your repos by recent
+  activity. Materialized repos report on-disk times instead.
 * **Symlinks** (`mode 120000`) are surfaced as real symlinks.
 * **Hard links.** `link(2)` works inside a single materialized repo+branch;
   crossing worktrees returns `EXDEV`, linking into or out of a virtual

@@ -36,6 +36,20 @@ pub struct Repo {
     pub size: u64,
     #[serde(default)]
     pub fork: bool,
+    /// RFC 3339 creation timestamp, e.g. "2023-01-15T10:30:00Z". Surfaced as
+    /// the repo directory's `crtime` so `ls -la` shows when the repo was made.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// RFC 3339 timestamp of the most recent metadata update (description,
+    /// settings, ...). Fallback for the directory `mtime` when `pushed_at` is
+    /// absent.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// RFC 3339 timestamp of the most recent push to any branch. `None` for a
+    /// repo that has never been pushed to (empty repos report `null`). Best
+    /// "last activity" signal, so it drives the directory `mtime`.
+    #[serde(default)]
+    pub pushed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS repos (
     description     TEXT,
     private         INTEGER NOT NULL,  -- bool: 0/1
     fork            INTEGER NOT NULL,  -- bool: 0/1
-    size_kb         INTEGER NOT NULL
+    size_kb         INTEGER NOT NULL,
+    created_at      TEXT,              -- RFC 3339 repo creation timestamp
+    updated_at      TEXT,              -- RFC 3339 last metadata update
+    pushed_at       TEXT               -- RFC 3339 last push (best "last activity" signal)
 );
 CREATE INDEX IF NOT EXISTS idx_repos_owner_name ON repos (owner_login, name);
 
