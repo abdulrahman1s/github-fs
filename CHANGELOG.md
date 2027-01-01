@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/abdulrahman1s/github-fs/compare/v0.8.0...v0.9.0) (2027-01-01)
+
+
+### Features
+
+* **cli:** sign in with the GitHub CLI ([309c5f8](https://github.com/abdulrahman1s/github-fs/commit/309c5f8dd740788906c825ca9c078202e02b77ef))
+
 ## [0.8.0](https://github.com/abdulrahman1s/github-fs/compare/v0.7.0...v0.8.0) (2026-05-31)
 
 
