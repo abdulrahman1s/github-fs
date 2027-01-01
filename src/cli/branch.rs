@@ -4,9 +4,9 @@ use anyhow::{Context, Result, anyhow};
 use tracing::info;
 
 use crate::cache::MetaCache;
-use crate::cli::promote::{parse_fuse_path, resolve_token};
+use crate::cli::promote::parse_fuse_path;
 use crate::cli::status::list_ghfs_mounts;
-use crate::config::Config;
+use crate::config::{Config, token};
 use crate::github::{Conditional, GithubClient, GithubError, RepoFilter};
 
 /// `ghfs branch` — set or clear the branch the mount surfaces under
@@ -35,18 +35,7 @@ pub async fn run(
         ));
     }
 
-    let token = resolve_token(cli_token, &cfg).ok_or_else(|| {
-        let hint = if cfg.config_file_present {
-            "config file is present but no `token` key was set"
-        } else {
-            "no config file found"
-        };
-        anyhow!(
-            "no GitHub token available ({hint}). \
-             Pass --token, set GHFS_TOKEN or GITHUB_TOKEN, \
-             or add `token = \"ghp_...\"` to ~/.config/ghfs/config.toml"
-        )
-    })?;
+    let token = token::require(cli_token, &cfg)?;
 
     let cache_dir = cache_dir_override.unwrap_or_else(|| cfg.cache_dir.clone());
     std::fs::create_dir_all(&cache_dir)

@@ -41,6 +41,7 @@ src/
 ├── lib.rs               # builds the runtime, dispatches subcommands
 ├── cli/
 │   ├── mod.rs           # clap Args + init_tracing
+│   ├── auth.rs          # `ghfs auth login`, `ghfs auth status`
 │   ├── whoami.rs        # `ghfs whoami`
 │   ├── mount.rs         # `ghfs mount <path>` — blocks in fuser::Session::run
 │   ├── unmount.rs       # `ghfs unmount <path>` (wraps `fusermount3 -u`)
@@ -50,7 +51,7 @@ src/
 │   └── branch.rs        # `ghfs branch` (set/clear branch override in sqlite)
 ├── config/
 │   ├── mod.rs           # Config + pure `resolve()` (testable)
-│   └── token.rs         # Token newtype with redacting Debug/Display
+│   └── token.rs         # Token newtype with redacting Debug/Display; token lookup
 ├── github/
 │   ├── mod.rs           # GithubClient + Conditional<T>
 │   ├── types.rs         # User, Repo, Owner, Branch, Tree, TreeEntry, ...

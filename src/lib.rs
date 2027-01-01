@@ -9,7 +9,7 @@ use tracing::warn;
 
 use clap::CommandFactory;
 
-use crate::cli::{Args, Command};
+use crate::cli::{Args, AuthCommand, Command};
 
 pub use crate::config::CloneTrigger;
 
@@ -36,6 +36,10 @@ pub fn run(args: Args) -> Result<()> {
         .build()?;
 
     match args.command {
+        Command::Auth { command } => match command {
+            AuthCommand::Login => rt.block_on(cli::auth::login(cfg)),
+            AuthCommand::Status => rt.block_on(cli::auth::status(args.token, cfg)),
+        },
         Command::Whoami => rt.block_on(cli::whoami::run(args.token, cfg)),
         Command::Mount {
             path,
@@ -71,7 +75,7 @@ pub fn run(args: Args) -> Result<()> {
             args.token, cfg, path, branch, default, cache_dir,
         )),
         Command::List { cache_dir } => cli::list::run(cfg, cache_dir),
-        Command::Config => cli::config::run(cfg),
+        Command::Config => cli::config::run(args.token, cfg),
         Command::Rm { path, cache_dir } => cli::rm::run(cfg, path, cache_dir),
         Command::Completions { .. } => unreachable!("handled before runtime setup"),
     }

@@ -385,6 +385,8 @@
                   "/run/wrappers"
                   package
                   pkgs.coreutils
+                  # Asked for a token when no other one is set.
+                  pkgs.gh
                 ];
 
                 serviceConfig = {

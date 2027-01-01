@@ -577,7 +577,7 @@ write_service_unit() {
   ok "wrote systemd unit $unit_path"
   hint "mount path: $mount_path"
   if [ -z "$env_file_line" ]; then
-    hint "the unit inherits the user-manager environment; set GHFS_TOKEN there or rerun with --service-token-file"
+    hint "the unit inherits the user-manager environment; sign in with \`ghfs auth login\`, set GHFS_TOKEN there or rerun with --service-token-file"
   else
     hint "EnvironmentFile=$SERVICE_TOKEN_FILE — file must define GHFS_TOKEN=... (mode 0600)"
   fi

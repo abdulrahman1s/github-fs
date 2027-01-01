@@ -15,7 +15,7 @@
 # GitHub Personal Access Token. Classic or fine-grained both work.
 # Env: GHFS_TOKEN (preferred) or GITHUB_TOKEN (fallback).
 # CLI: --token
-# Default: none (ghfs runs unauthenticated; most ops will fail).
+# Default: the login of the GitHub CLI (`ghfs auth login`), if there is one.
 # token = "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 # --- Paths -----------------------------------------------------------------

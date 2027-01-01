@@ -199,12 +199,27 @@ filesystem on login — see [systemd auto-mount](#systemd-auto-mount).
 
 ## Authentication
 
-`ghfs` needs a GitHub personal access token. Resolution order is:
+Sign in with the [GitHub CLI](https://cli.github.com), or give `ghfs` a
+personal access token. With `gh` installed:
+
+```sh
+ghfs auth login
+```
+
+This runs `gh auth login` unless `gh` is signed in already. `gh` keeps the
+token (in the system keyring where there is one) and `ghfs` asks for it each
+time it starts; it stores no copy.
+
+Resolution order is:
 
 1. `--token` CLI flag (wins)
 2. `GHFS_TOKEN` environment variable
 3. `GITHUB_TOKEN` environment variable (compat fallback)
 4. `token = "..."` in the config file
+5. `gh auth token`, the login of the GitHub CLI
+
+`gh` comes last, so a token you picked for `ghfs` is never replaced by the
+one of `gh`, which usually has more rights.
 
 Scopes:
 
@@ -214,7 +229,7 @@ Scopes:
 | Your private repos | `repo` |
 | Org repos | `repo` plus org SSO authorization |
 
-Create a fine-grained token at
+To use a token with fewer rights, create a fine-grained one at
 <https://github.com/settings/personal-access-tokens/new>. Pick "Read-only"
 for **Contents** and **Metadata** on the repos you care about. `ghfs`
 never writes back to GitHub.
@@ -227,8 +242,7 @@ config file or cache on disk can still see what your token unlocked — see
 Smoke-test that the wiring works:
 
 ```sh
-ghfs whoami
-# -> abdulrahman1s
+ghfs auth status
 ```
 
 ## Subcommands
@@ -264,8 +278,8 @@ Flags:
 
 Print the resolved configuration: effective values after merging the
 config file, environment variables, and built-in defaults. Shows which
-source each token came from (`GHFS_TOKEN`, `GITHUB_TOKEN`, or config
-file) without exposing the token value.
+source the token came from (`--token`, `GHFS_TOKEN`, `GITHUB_TOKEN`, config
+file, or GitHub CLI) without exposing the token value.
 
 ```text
 config file:    /home/user/.config/ghfs/config.toml (found)
@@ -286,6 +300,17 @@ clone protocol: https
 Useful for debugging mismatches between what the config file says and
 what ghfs actually uses. No flags; always reads from the process
 environment and the default config path.
+
+### `ghfs auth login`
+
+Signs in through `gh auth login`, unless `gh` is signed in already, and then
+prints the same as `ghfs auth status`. Needs `gh` on `PATH`. To sign out, use
+`gh auth logout`.
+
+### `ghfs auth status`
+
+Prints the signed-in user and where the token comes from, never the token.
+Exits non-zero when there is no token or GitHub rejects it.
 
 ### `ghfs whoami`
 
@@ -885,7 +910,7 @@ Notes:
 Two flags are global:
 
 ```text
---token TOKEN          GitHub PAT. Overrides env and config file.
+--token TOKEN          GitHub PAT. Overrides env, config file and GitHub CLI.
 --log-level FILTER     tracing filter, e.g. ghfs=debug,warn.
 ```
 
@@ -1209,6 +1234,7 @@ src/
 ├── lib.rs               # builds the runtime, dispatches subcommands
 ├── cli/
 │   ├── mod.rs           # clap Args + init_tracing
+│   ├── auth.rs          # `ghfs auth login`, `ghfs auth status`
 │   ├── whoami.rs        # `ghfs whoami`
 │   ├── mount.rs         # `ghfs mount` (blocks in fuser::mount2)
 │   ├── unmount.rs       # `ghfs unmount`

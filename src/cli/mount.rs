@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use tracing::{info, warn};
 
 use crate::cache::{BlobStore, CloneStore, MetaCache, default_remote_base};
-use crate::config::{Config, token::Token};
+use crate::config::{Config, token};
 use crate::fs::Ghfs;
 use crate::github::{GithubClient, RepoFilter};
 
@@ -20,18 +20,7 @@ pub fn run(
     foreground: bool,
     cache_dir_override: Option<PathBuf>,
 ) -> Result<()> {
-    let token = resolve_token(cli_token, &cfg).ok_or_else(|| {
-        let hint = if cfg.config_file_present {
-            "config file is present but no `token` key was set"
-        } else {
-            "no config file found"
-        };
-        anyhow!(
-            "no GitHub token available ({hint}). \
-             Pass --token, set GHFS_TOKEN/GITHUB_TOKEN, \
-             or add `token = \"ghp_...\"` to ~/.config/ghfs/config.toml"
-        )
-    })?;
+    let token = token::require(cli_token, &cfg)?;
 
     if !mount_path.exists() {
         return Err(anyhow!(
@@ -223,12 +212,6 @@ fn install_signal_unmounter(handle: Handle, mount_path: PathBuf, pidfile: PathBu
     if let Err(e) = result {
         warn!(error = %e, "failed to spawn signal-handler thread; Ctrl-C will use default disposition");
     }
-}
-
-fn resolve_token(cli: Option<String>, cfg: &Config) -> Option<Token> {
-    cli.filter(|s| !s.is_empty())
-        .map(Token::new)
-        .or_else(|| cfg.token.clone())
 }
 
 /// Raise this process's `RLIMIT_NOFILE` soft limit to the hard limit.

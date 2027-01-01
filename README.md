@@ -137,14 +137,16 @@ and the prebuilt-release option, see [DOCS.md](DOCS.md#nix-flakes).
 ## Quickstart
 
 ```sh
-# point ghfs at a GitHub personal access token
+# sign in with the GitHub CLI
+ghfs auth login
+# or use a personal access token
 export GHFS_TOKEN=ghp_xxx
-# or
+# or keep it in the config file
 mkdir -p ~/.config/ghfs
 echo 'token = "ghp_xxx"' > ~/.config/ghfs/config.toml
 
 # smoke-test auth
-ghfs whoami
+ghfs auth status
 
 # mount
 mkdir -p ~/ghfs
@@ -176,6 +178,8 @@ Token scopes: `repo` for private repos, none for public ones.
 
 | Command | What it does |
 | ------- | ------------ |
+| `ghfs auth login` | Sign in through the GitHub CLI (`gh`). |
+| `ghfs auth status` | Show the signed-in user and where the token comes from. |
 | `ghfs whoami` | Print the authenticated GitHub user. Smoke-tests auth. |
 | `ghfs mount <path>` | Mount the GitHub filesystem at `<path>` (foreground). |
 | `ghfs unmount <path> [--strict]` | Unmount via `fusermount3 -uz` (lazy by default — detaches a busy mount and frees it once the last reference drops). Pass `--strict` to refuse on busy and surface the holder PIDs instead. |

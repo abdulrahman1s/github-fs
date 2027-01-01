@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod branch;
 pub mod config;
 pub mod info;
@@ -23,7 +24,7 @@ use tracing_subscriber::EnvFilter;
     about = "Mount GitHub repositories as a FUSE filesystem on Linux (read-only by default; materialized branches become writable passthroughs)"
 )]
 pub struct Args {
-    /// GitHub personal access token. Overrides GHFS_TOKEN, GITHUB_TOKEN, and config file.
+    /// GitHub personal access token. Overrides GHFS_TOKEN, GITHUB_TOKEN, config file, and GitHub CLI.
     #[arg(long, global = true)]
     pub token: Option<String>,
 
@@ -37,6 +38,12 @@ pub struct Args {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Sign in to GitHub through the GitHub CLI, or show who is signed in.
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommand,
+    },
+
     /// Print the authenticated GitHub user (smoke-tests auth wiring).
     Whoami,
 
@@ -153,6 +160,15 @@ pub enum Command {
         /// Target shell.
         shell: Shell,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Sign in with `gh auth login`, unless gh is signed in already.
+    Login,
+
+    /// Print the signed-in GitHub user and where the token comes from.
+    Status,
 }
 
 /// Initialise the tracing subscriber. Precedence:

@@ -1,30 +1,23 @@
 use anyhow::Result;
 
-use crate::config::{CloneTrigger, CloneUrlProtocol, Config, GistVisibility, Owners, Visibility};
+use crate::config::{
+    CloneTrigger, CloneUrlProtocol, Config, GistVisibility, Owners, Visibility, token,
+};
 
 /// `ghfs config` — print the resolved configuration: effective values after
 /// merging the config file, environment variables, and built-in defaults.
 /// Shows the token source so the user can tell which credential won without
 /// exposing the token value.
-pub fn run(cfg: Config) -> Result<()> {
+pub fn run(cli_token: Option<String>, cfg: Config) -> Result<()> {
     let path_status = match Config::file_path() {
         Some(p) if p.exists() => format!("{} (found)", p.display()),
         Some(p) => format!("{} (not found, using defaults)", p.display()),
         None => "(XDG dirs unavailable, using defaults)".to_owned(),
     };
 
-    let token_status = if cfg.token.is_some() {
-        // Re-check env vars to surface which source won; mirrors the
-        // precedence in config::resolve (GHFS_TOKEN > GITHUB_TOKEN > file).
-        if std::env::var("GHFS_TOKEN").is_ok_and(|v| !v.is_empty()) {
-            "set (GHFS_TOKEN env var)"
-        } else if std::env::var("GITHUB_TOKEN").is_ok_and(|v| !v.is_empty()) {
-            "set (GITHUB_TOKEN env var)"
-        } else {
-            "set (config file)"
-        }
-    } else {
-        "(not set)"
+    let token_status = match token::find(cli_token, &cfg) {
+        Some((_, source)) => format!("set ({source})"),
+        None => "(not set)".to_owned(),
     };
 
     let owners_str = match &cfg.owners {

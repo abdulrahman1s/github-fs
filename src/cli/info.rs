@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 
 use crate::cache::{MetaCache, USER_GISTS_ETAG_KEY};
-use crate::cli::promote::{parse_fuse_path, resolve_token};
-use crate::config::Config;
+use crate::cli::promote::parse_fuse_path;
+use crate::config::{Config, token};
 use crate::github::{Conditional, Gist, GithubClient, Repo, RepoFilter};
 
 /// `ghfs info` — print repository metadata for the repo identified by a
@@ -16,18 +16,7 @@ pub async fn run(
     path_spec: PathBuf,
     cache_dir_override: Option<PathBuf>,
 ) -> Result<()> {
-    let token = resolve_token(cli_token, &cfg).ok_or_else(|| {
-        let hint = if cfg.config_file_present {
-            "config file is present but no `token` key was set"
-        } else {
-            "no config file found"
-        };
-        anyhow!(
-            "no GitHub token available ({hint}). \
-             Pass --token, set GHFS_TOKEN or GITHUB_TOKEN, \
-             or add `token = \"ghp_...\"` to ~/.config/ghfs/config.toml"
-        )
-    })?;
+    let token = token::require(cli_token, &cfg)?;
 
     let cache_dir = cache_dir_override.unwrap_or_else(|| cfg.cache_dir.clone());
     std::fs::create_dir_all(&cache_dir)
